@@ -1,0 +1,10 @@
+target/
+.toolchain/
+circuits/oz/target/
+circuits/oz/*/Prover.toml
+.DS_Store
+test_snapshots/
+.srs/
+__pycache__/
+.toolchain-wasm/
+circuits/*/*/Prover_*.toml
