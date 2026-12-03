@@ -1,0 +1,19 @@
+[package]
+name = "obiba-auditor"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+stellar-confidential = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+obiba-timelock = { path = "../timelock" }
+stellar-governance = { workspace = true }
