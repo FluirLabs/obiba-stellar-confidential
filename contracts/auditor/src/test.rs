@@ -422,3 +422,67 @@ fn manager_cannot_cancel_its_own_queued_rotation() {
         .try_cancel(&id, &s.manager);
     assert!(result.is_err());
 }
+
+#[test]
+fn per_account_keys_are_added_only_by_the_registrar_once_per_id_and_once_per_point() {
+    let s = setup();
+    s.e.mock_all_auths();
+    let registrar = Address::generate(&s.e);
+    let first = Address::generate(&s.e);
+    let second = Address::generate(&s.e);
+    assert_eq!(
+        s.auditor.try_add_account_key(&2, &point(&s, &G2), &first, &registrar).err().unwrap().unwrap(),
+        AuditorContractError::NotRegistrar.into()
+    );
+    assert_eq!(
+        s.auditor.try_set_registrar(&registrar, &s.manager).err().unwrap().unwrap(),
+        AuditorContractError::NotGovernor.into()
+    );
+    s.auditor.set_registrar(&registrar, &s.timelock.address);
+    assert_eq!(s.auditor.registrar(), Some(registrar.clone()));
+    assert_eq!(
+        s.auditor.try_add_account_key(&2, &point(&s, &G2), &first, &s.manager).err().unwrap().unwrap(),
+        AuditorContractError::NotRegistrar.into()
+    );
+    s.auditor.add_account_key(&2, &point(&s, &G2), &first, &registrar);
+    assert_eq!(s.auditor.account_of(&2), Some(first.clone()));
+    assert_eq!(s.auditor.get_key(&2), point(&s, &G2));
+    assert!(s.auditor.try_add_account_key(&2, &point(&s, &G3), &second, &registrar).is_err());
+    assert_eq!(
+        s.auditor.try_add_account_key(&3, &point(&s, &G2), &second, &registrar).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(
+        s.auditor.try_add_account_key(&3, &point(&s, &G1), &second, &registrar).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(s.auditor.account_of(&3), None);
+    assert_eq!(s.auditor.account_of(&AUDITOR_ID), None);
+    s.auditor.add_account_key(&3, &point(&s, &G3), &second, &registrar);
+    assert_eq!(s.auditor.account_of(&2), Some(first));
+    assert_eq!(s.auditor.account_of(&3), Some(second));
+}
+
+#[test]
+fn the_registrar_cannot_rotate_and_rotation_cannot_reuse_any_registered_point() {
+    let s = setup();
+    s.e.mock_all_auths();
+    let registrar = Address::generate(&s.e);
+    let owner = Address::generate(&s.e);
+    s.auditor.set_registrar(&registrar, &s.timelock.address);
+    s.auditor.add_account_key(&2, &point(&s, &G2), &owner, &registrar);
+    assert_eq!(
+        s.auditor.try_rotate_key(&2, &point(&s, &G3), &registrar).err().unwrap().unwrap(),
+        AuditorContractError::NotGovernor.into()
+    );
+    assert_eq!(
+        s.auditor.try_rotate_key(&AUDITOR_ID, &point(&s, &G2), &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    s.auditor.rotate_key(&2, &point(&s, &G3), &s.timelock.address);
+    assert_eq!(
+        s.auditor.try_rotate_key(&AUDITOR_ID, &point(&s, &G2), &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(s.auditor.account_of(&2), Some(owner));
+}

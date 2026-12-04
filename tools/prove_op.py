@@ -38,6 +38,11 @@ def audit_open(k_aud, r_e_x, r_e_y, sigma, v_tilde_aud_r, v_tilde_aud_s):
                     [k_aud, r_e_x, r_e_y, sigma, v_tilde_aud_r, v_tilde_aud_s])
 
 
+def checkpoint_open(k_aud, r_e_x, r_e_y, sigma, b_tilde_aud_s, b_tilde, r_tilde_aud_s, vk):
+    return generate("checkpoint_open", ["auditor_balance", "auditor_blinding", "wallet_balance"],
+                    [k_aud, r_e_x, r_e_y, sigma, b_tilde_aud_s, b_tilde, r_tilde_aud_s, vk])
+
+
 def prove(circuit, inputs):
     tag = f"op_{circuit}_{os.getpid()}"
     values = run_generator(circuit, [inputs], tag)[0]
@@ -69,7 +74,7 @@ def main():
         raise SystemExit(1)
     command = sys.argv[1]
     args = [argument(a) for a in sys.argv[2:]]
-    commands = {"keys": keys, "spend_r": spend_r, "audit_open": audit_open}
+    commands = {"keys": keys, "spend_r": spend_r, "audit_open": audit_open, "checkpoint_open": checkpoint_open}
     result = commands[command](*args) if command in commands else prove(command, args)
     print(json.dumps(result))
 

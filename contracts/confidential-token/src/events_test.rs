@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::support::{sim, Sim};
-use crate::{DepositReceipt, DEFAULT_BUSINESS_CAP, DEFAULT_HALT_BUDGET, DEFAULT_HALT_MIN_HOLD, DEFAULT_HALT_WINDOW, HARD_POOL_CAP};
+use crate::{DepositReceipt, DEFAULT_HALT_BUDGET, DEFAULT_HALT_MIN_HOLD, DEFAULT_HALT_WINDOW, HARD_POOL_CAP};
 use soroban_sdk::{
     testutils::{Address as _, Events as _},
     vec,
@@ -45,11 +45,10 @@ fn every_governed_action_and_refused_receipt_emits_its_event() {
     emits(&s, "raise_pool_cap", "cap_changed");
     s.token.lower_pool_cap(&(HARD_POOL_CAP - 1), &s.guardian(0), &s.guardian(1));
     emits(&s, "lower_pool_cap", "cap_changed");
-    s.token.set_business_cap(&1, &(DEFAULT_BUSINESS_CAP + 1), &s.timelock);
-    emits(&s, "set_business_cap", "business_cap_changed");
-    s.token.lower_business_cap(&1, &10, &s.guardian(1), &s.guardian(2));
-    emits(&s, "lower_business_cap", "business_cap_changed");
-    assert_eq!(s.token.deposit_with_receipt(&user, &user, &600), DepositReceipt::BusinessCapExceeded);
+    s.e.as_contract(&s.token.address, || crate::pilot::plant_legacy(&s.e));
+    s.token.retire_legacy_pilot_state(&s.timelock);
+    emits(&s, "retire_legacy_pilot_state", "legacy_pilot_state_retired");
+    assert_eq!(s.token.deposit_with_receipt(&user, &user, &HARD_POOL_CAP), DepositReceipt::PoolCapExceeded);
     emits(&s, "deposit_with_receipt refused", "deposit_rejected");
     s.token.pause(&s.guardian(0), &s.guardian(2));
     emits(&s, "pause", "paused");
@@ -67,7 +66,7 @@ fn every_governed_action_and_refused_receipt_emits_its_event() {
     emits(&s, "set_guardians", "guardians_changed");
     s.token.set_registrar(&other, &s.timelock);
     emits(&s, "set_registrar", "registrar_changed");
-    s.allow(&destination, 1, 1, &other);
+    s.allow(&destination, 1, &other);
     emits(&s, "allow_registration", "registration_allowed");
     s.token.revoke_registration_allowance(&destination, &other);
     emits(&s, "revoke_registration_allowance", "registration_allowance_revoked");

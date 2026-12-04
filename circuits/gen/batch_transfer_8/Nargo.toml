@@ -1,0 +1,8 @@
+[package]
+name = "gen_batch_transfer_8"
+type = "bin"
+compiler_version = "=1.0.0"
+
+[dependencies]
+stellar_confidential_lib = { path = "../../oz/lib" }
+obiba_batch_lib = { path = "../../obiba/batch_lib" }

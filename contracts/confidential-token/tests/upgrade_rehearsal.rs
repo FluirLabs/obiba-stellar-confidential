@@ -13,8 +13,9 @@ use soroban_sdk::{
     testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     vec,
+    contracttype,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec as SorobanVec,
+    Address, Bytes, BytesN, Env, IntoVal, Map, Symbol, Val, Vec as SorobanVec,
 };
 use stellar_confidential::{
     ConfidentialAccount, ConfidentialTokenStorageKey, RegisterData, RegisterPayload, TransferData,
@@ -36,6 +37,25 @@ struct Stack {
     k_aud: String,
     salt: u8,
     registrar: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PilotPolicyV1 {
+    cap: Option<i128>,
+    paused: bool,
+    guardians: soroban_sdk::Vec<Address>,
+    admitted: soroban_sdk::Vec<Address>,
+    frozen: soroban_sdk::Vec<Address>,
+    business_caps: Map<u32, i128>,
+}
+
+fn legacy_business_counter(s: &Stack) -> Option<Map<u32, i128>> {
+    s.e.as_contract(&s.token.address, || {
+        s.e.storage()
+            .instance()
+            .get(&vec![&s.e, Symbol::new(&s.e, "BusinessDeposits")])
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -310,6 +330,14 @@ fn migrate_into_one_group(s: &Stack, members: &[&Address], opening: i128) {
     );
 }
 
+fn assert_same_policy(s: &Stack, old: &PilotPolicyV1) {
+    let now = s.token.pilot_policy();
+    assert_eq!(
+        (now.cap, now.paused, now.guardians, now.admitted, now.frozen),
+        (old.cap, old.paused, old.guardians.clone(), old.admitted.clone(), old.frozen.clone())
+    );
+}
+
 fn error(result: Option<Result<soroban_sdk::Error, soroban_sdk::InvokeError>>) -> soroban_sdk::Error {
     result.unwrap().unwrap()
 }
@@ -396,7 +424,7 @@ fn timelocked_upgrade_of_a_token_holding_balances_keeps_funds_and_fails_closed_u
     let args = vec![&s.e, INITIAL_POOL_CAP.into_val(&s.e), timelock.into_val(&s.e)];
     through_timelock(&mut s, "raise_pool_cap", args);
     s.token.deposit(&a, &a, &1);
-    assert_eq!(s.token.business_deposits(&AUDITOR_ID), 1);
+    assert_eq!(s.token.pool_accounting().credited, 4 * BALANCE as i128 - AMOUNT as i128 + 1);
     s.token.confidential_transfer(&b, &a, &b_to_a);
 
     s.token.pause(&guardians.get(0).unwrap(), &guardians.get(2).unwrap());
@@ -442,8 +470,10 @@ fn timelocked_upgrade_from_the_pilot_token_keeps_every_balance_and_starts_unhalt
     let (a, b, c) = (accounts[0].clone(), accounts[1].clone(), accounts[2].clone());
     s.token.confidential_transfer(&a, &b, &transfer_data(&s, &sk_a, &vk(&s, &sk_b)));
     let before: std::vec::Vec<ConfidentialAccount> = [&a, &b, &c].iter().map(|x| stored(&s, x)).collect();
-    let policy_before = s.token.pilot_policy();
-    let business_before = s.token.business_deposits(&AUDITOR_ID);
+    let policy_before: PilotPolicyV1 =
+        s.e.invoke_contract(&s.token.address, &Symbol::new(&s.e, "pilot_policy"), vec![&s.e]);
+    let business_before = legacy_business_counter(&s);
+    assert!(business_before.is_some());
     let roles_before = (s.token.auditor(), s.token.upgrader(), s.token.verifier(), s.token.registrar(), s.token.underlying_asset());
     assert_eq!(reserve.balance(&s.token.address), 3 * BALANCE as i128);
     assert!(s.token.try_halt_status().is_err());
@@ -454,13 +484,17 @@ fn timelocked_upgrade_from_the_pilot_token_keeps_every_balance_and_starts_unhalt
 
     let after: std::vec::Vec<ConfidentialAccount> = [&a, &b, &c].iter().map(|x| stored(&s, x)).collect();
     assert_eq!(before, after);
-    assert_eq!(s.token.pilot_policy(), policy_before);
+    assert_same_policy(&s, &policy_before);
     assert_eq!(
         (s.token.auditor(), s.token.upgrader(), s.token.verifier(), s.token.registrar(), s.token.underlying_asset()),
         roles_before
     );
     assert_eq!(s.token.upgrader(), s.timelock.address);
-    assert_eq!(s.token.business_deposits(&AUDITOR_ID), business_before);
+    assert_eq!(legacy_business_counter(&s), business_before);
+    let args = vec![&s.e, s.timelock.address.into_val(&s.e)];
+    through_timelock(&mut s, "retire_legacy_pilot_state", args);
+    assert_eq!(legacy_business_counter(&s), None);
+    assert_same_policy(&s, &policy_before);
     assert_eq!(reserve.balance(&s.token.address), 3 * BALANCE as i128);
     let halt = s.token.halt_status();
     assert!(!halt.halted && !halt.recorded && halt.used_in_period == 0);

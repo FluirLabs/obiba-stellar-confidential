@@ -29,9 +29,9 @@ fn admitting_keeps_a_pending_allowance_and_removing_admission_clears_it() {
     let d = deploy(None);
     d.e.mock_all_auths();
     let account = Address::generate(&d.e);
-    super::allow(&d, &account, 1);
+    let id = super::allow(&d, &account);
     d.token.set_admitted(&account, &true, &d.registrar);
-    assert_eq!(d.token.registration_allowance(&account), Some(1));
+    assert_eq!(d.token.registration_allowance(&account), Some(id));
     assert!(d.token.pilot_policy().admitted.contains(&account));
     d.token.set_admitted(&account, &false, &d.registrar);
     assert_eq!(d.token.registration_allowance(&account), None);
@@ -47,13 +47,13 @@ fn a_registration_allowance_lives_thirty_days_and_is_refreshed_only_after_one_da
         l.max_entry_ttl = 6_312_000;
     });
     let account = Address::generate(&d.e);
-    super::allow(&d, &account, 1);
+    let id = super::allow(&d, &account);
     assert_eq!(allowance_ttl(&d.e), 30 * DAY);
     d.e.ledger().with_mut(|l| l.sequence_number += DAY - 1);
-    super::allow(&d, &account, 1);
+    super::try_allow(&d, &account, id, &d.registrar).unwrap().unwrap();
     assert_eq!(allowance_ttl(&d.e), 29 * DAY + 1);
     d.e.ledger().with_mut(|l| l.sequence_number += 2);
-    super::allow(&d, &account, 1);
+    super::try_allow(&d, &account, id, &d.registrar).unwrap().unwrap();
     assert_eq!(allowance_ttl(&d.e), 30 * DAY);
 }
 

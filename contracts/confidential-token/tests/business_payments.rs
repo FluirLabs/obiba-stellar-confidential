@@ -187,17 +187,18 @@ fn maker_checker_business_pays_an_approved_run_on_the_real_token() {
         proof: proof_bytes(&w.e, &reg),
     }
     .to_xdr(&w.e);
-    allow(&w, &me, AUDITOR_ID);
+    let me_id = bind_auditor(&w, &me);
+    allow(&w, &me, me_id);
     let register_call: Call = (
         Symbol::new(&w.e, "register"),
-        (me.clone(), AUDITOR_ID, reg_data.clone()).into_val(&w.e),
+        (me.clone(), me_id, reg_data.clone()).into_val(&w.e),
     );
     let single = approve(&w, &mut b, std::slice::from_ref(&register_call), &[0]);
     authorize(&w, &mut b, &register_call, &single[0]);
-    assert!(w.token.try_register(&me, &AUDITOR_ID, &reg_data).is_err());
+    assert!(w.token.try_register(&me, &me_id, &reg_data).is_err());
     let approved = approve(&w, &mut b, std::slice::from_ref(&register_call), &[0, 1]);
     authorize(&w, &mut b, &register_call, &approved[0]);
-    w.token.register(&me, &AUDITOR_ID, &reg_data);
+    w.token.register(&me, &me_id, &reg_data);
 
     w.e.mock_all_auths();
     let funder = Address::generate(&w.e);
@@ -228,7 +229,7 @@ fn maker_checker_business_pays_an_approved_run_on_the_real_token() {
     }
     let (mut v, mut r) = (BALANCE, "0x0".to_string());
     let mut payloads = std::vec::Vec::new();
-    for (i, (_, vk_r)) in recipients.iter().enumerate() {
+    for (i, (to, vk_r)) in recipients.iter().enumerate() {
         let p = prove(
             "transfer",
             &[
@@ -238,8 +239,8 @@ fn maker_checker_business_pays_an_approved_run_on_the_real_token() {
                 format!("{:#x}", PAY[i]),
                 "fresh".into(),
                 vk_r.clone(),
-                w.k_aud.clone(),
-                w.k_aud.clone(),
+                k_aud(&w, to),
+                k_aud(&w, &me),
                 w.addr_f.clone(),
                 "fresh".into(),
             ],

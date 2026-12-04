@@ -1,0 +1,2 @@
+[workspace]
+members = ["batch_lib", "batch_transfer_8", "rekey"]

@@ -15,7 +15,7 @@ use stellar_confidential::{
 const BALANCE: i128 = 1_000_000;
 const AMOUNT: i128 = 250_000;
 
-fn withdraw_data(w: &World, sk: &str) -> Bytes {
+fn withdraw_data(w: &World, sk: &str, account: &Address) -> Bytes {
     let p = prove(
         "withdraw",
         &[
@@ -24,7 +24,7 @@ fn withdraw_data(w: &World, sk: &str) -> Bytes {
             "0x0".into(),
             format!("{AMOUNT:#x}"),
             "fresh".into(),
-            w.k_aud.clone(),
+            k_aud(w, account),
             w.addr_f.clone(),
             "fresh".into(),
         ],
@@ -59,7 +59,7 @@ fn withdraw_signed_for_one_recipient_fails_when_relayed_to_another() {
     let sk = random_field();
     let sender = register(&w, &sk);
     fund(&w, &sender, BALANCE);
-    let data = withdraw_data(&w, &sk);
+    let data = withdraw_data(&w, &sk, &sender);
     let signed_to = Address::generate(&w.e);
     let relayed_to = Address::generate(&w.e);
     let underlying = TokenClient::new(&w.e, &w.sac.address);
@@ -97,7 +97,7 @@ fn withdraw_recipient_is_bound_by_the_signature_not_by_the_proof() {
     let sk = random_field();
     let sender = register(&w, &sk);
     fund(&w, &sender, BALANCE);
-    let data = withdraw_data(&w, &sk);
+    let data = withdraw_data(&w, &sk, &sender);
     let other = Address::generate(&w.e);
     let args = signed_withdraw(&w, &sender, &other, &data);
     w.token
@@ -144,7 +144,7 @@ fn delegate(w: &World) -> Delegation {
             "fresh".into(),
             sk_s.clone(),
             op_i.clone(),
-            w.k_aud.clone(),
+            k_aud(w, &owner),
             w.addr_f.clone(),
             "fresh".into(),
             "fresh".into(),
@@ -204,7 +204,7 @@ fn recipient(w: &World) -> (Address, String) {
     (account, vk)
 }
 
-fn spender_transfer_data(w: &World, d: &Delegation, vk_recipient: &str) -> Bytes {
+fn spender_transfer_data(w: &World, d: &Delegation, to: &Address, vk_recipient: &str) -> Bytes {
     let t = prove(
         "spender_transfer",
         &[
@@ -216,8 +216,8 @@ fn spender_transfer_data(w: &World, d: &Delegation, vk_recipient: &str) -> Bytes
             d.sigma_a.clone(),
             "fresh".into(),
             vk_recipient.into(),
-            w.k_aud.clone(),
-            w.k_aud.clone(),
+            k_aud(w, to),
+            k_aud(w, &d.owner),
         ],
     );
     SpenderTransferData {
@@ -255,7 +255,7 @@ fn spender_transfer_signed_for_one_recipient_fails_when_relayed_to_another() {
     let d = delegate(&w);
     let (signed_to, vk_signed) = recipient(&w);
     let (relayed_to, _) = recipient(&w);
-    let data = spender_transfer_data(&w, &d, &vk_signed);
+    let data = spender_transfer_data(&w, &d, &signed_to, &vk_signed);
     let delegation_before = w.token.get_spender_delegation(&d.owner, &d.spender);
     let relayed_before = w.token.confidential_balance(&relayed_to);
 
@@ -296,9 +296,9 @@ fn spender_transfer_signed_for_one_recipient_fails_when_relayed_to_another() {
 fn spender_transfer_proof_binds_the_recipient_even_with_a_matching_signature() {
     let w = world();
     let d = delegate(&w);
-    let (_, vk_intended) = recipient(&w);
+    let (intended, vk_intended) = recipient(&w);
     let (other, _) = recipient(&w);
-    let data = spender_transfer_data(&w, &d, &vk_intended);
+    let data = spender_transfer_data(&w, &d, &intended, &vk_intended);
     let args = spender_auth(&w, &d, &other, &data);
     let result = w
         .token

@@ -25,7 +25,7 @@ struct Sender {
     r: String,
 }
 
-fn transfer_proof(w: &World, s: &Sender, vk_b: &str, r_e: &str, sigma: &str) -> Value {
+fn transfer_proof(w: &World, s: &Sender, to: &Address, vk_b: &str, r_e: &str, sigma: &str) -> Value {
     prove(
         "transfer",
         &[
@@ -35,8 +35,8 @@ fn transfer_proof(w: &World, s: &Sender, vk_b: &str, r_e: &str, sigma: &str) -> 
             format!("{AMOUNT:#x}"),
             r_e.into(),
             vk_b.into(),
-            w.k_aud.clone(),
-            w.k_aud.clone(),
+            k_aud(w, to),
+            k_aud(w, &s.account),
             w.addr_f.clone(),
             sigma.into(),
         ],
@@ -106,9 +106,9 @@ fn point(p: &Value, name: &str) -> (String, String) {
 #[ignore = "needs BB, SRS and NARGO"]
 fn two_equal_payments_to_the_same_recipient_share_no_public_value() {
     let (w, mut sender, recipient, vk_b) = setup();
-    let first = transfer_proof(&w, &sender, &vk_b, "fresh", "fresh");
+    let first = transfer_proof(&w, &sender, &recipient, &vk_b, "fresh", "fresh");
     submit(&w, &mut sender, &recipient, &first);
-    let second = transfer_proof(&w, &sender, &vk_b, "fresh", "fresh");
+    let second = transfer_proof(&w, &sender, &recipient, &vk_b, "fresh", "fresh");
     submit(&w, &mut sender, &recipient, &second);
 
     assert_ne!(point(&first, "c_transfer"), point(&second, "c_transfer"));
@@ -125,11 +125,11 @@ fn two_equal_payments_to_the_same_recipient_share_no_public_value() {
 #[ignore = "needs BB, SRS and NARGO"]
 fn reused_r_e_and_sigma_make_equal_payments_linkable() {
     let (w, mut sender, recipient, vk_b) = setup();
-    let first = transfer_proof(&w, &sender, &vk_b, "fresh", "fresh");
+    let first = transfer_proof(&w, &sender, &recipient, &vk_b, "fresh", "fresh");
     submit(&w, &mut sender, &recipient, &first);
     let r_e = param(&first, "r_e").to_string();
     let sigma = param(&first, "sigma").to_string();
-    let reused = transfer_proof(&w, &sender, &vk_b, &r_e, &sigma);
+    let reused = transfer_proof(&w, &sender, &recipient, &vk_b, &r_e, &sigma);
 
     assert_eq!(point(&first, "c_transfer"), point(&reused, "c_transfer"));
     assert_eq!(point(&first, "r_e"), point(&reused, "r_e"));

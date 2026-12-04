@@ -135,7 +135,10 @@ def multisig_findings(account, label):
 CAP_MAX = 100_000 * 10**7
 PILOT_EXPORTS = {"pilot_policy", "set_guardians", "raise_pool_cap", "lower_pool_cap",
                  "pause", "unpause", "freeze", "unfreeze", "set_admitted", "clawback",
-                 "clawback_nonce", "set_business_cap", "business_deposits"}
+                 "clawback_nonce", "retire_legacy_pilot_state", "asset_status", "set_asset_status",
+                 "batch_verifier", "set_batch_verifier", "confidential_transfer_batch", "rekey", "rekey_verifier",
+                 "set_rekey_verifier", "key_epoch"}
+REMOVED_EXPORTS = {"business_deposits", "set_business_cap", "lower_business_cap"}
 HALT_EXPORTS = {"emergency_halt", "lift_halt", "extend_halt", "timelock_halt", "settle_halt", "halt_status", "set_halt_config"}
 HALT_FIELDS = ("window", "min_hold", "budget")
 GROUP_EXPORTS = {"create_group", "group_of", "group_record", "pool_accounting", "outflow_limits", "outflow_used",
@@ -165,8 +168,6 @@ def pilot_value(key, value):
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value) or len(value) != len(set(value)):
             raise ValueError("invalid or duplicate addresses")
         return sorted(value)
-    if key == "business_caps" and isinstance(value, dict):
-        return {str(int(auditor_id)): pilot_amount(cap) for auditor_id, cap in value.items()}
     raise ValueError("invalid pilot field")
 
 
@@ -177,10 +178,15 @@ def verify_pilot(expected, exported, read, token, asset, privileged):
     missing = PILOT_EXPORTS - exported
     if missing:
         findings.append(f"pilot: missing token exports {sorted(missing)}")
+    leaking = REMOVED_EXPORTS & exported
+    if leaking:
+        findings.append(f"pilot: token still exports per-auditor amount views {sorted(leaking)}")
     live = read("token", token, "pilot_policy")
     if not isinstance(live, dict):
         return [*findings, "pilot: cannot read live policy state"]
-    for key in ("cap", "paused", "admitted", "frozen", "guardians", "business_caps"):
+    if "business_caps" in live:
+        findings.append("pilot: live policy still publishes per-auditor caps")
+    for key in ("cap", "paused", "admitted", "frozen", "guardians"):
         try:
             actual = pilot_value(key, live[key])
             wanted = pilot_value(key, expected[key])

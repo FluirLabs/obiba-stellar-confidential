@@ -36,7 +36,11 @@ const GRUMPKIN_G: [u8; 64] = [
     0, 0, 0, 0, 0, 0, 0, 2, 0xcf, 0x13, 0x5e, 0x75, 0x06, 0xa4, 0x5d, 0x63, 0x2d, 0x27, 0x0d, 0x45,
     0xf1, 0x18, 0x12, 0x94, 0x83, 0x3f, 0xc4, 0x8d, 0x82, 0x3f, 0x27, 0x2c,
 ];
-const ALLOWED_TOKEN_FUNCTIONS: [&str; 62] = [
+const ALLOWED_TOKEN_FUNCTIONS: [&str; 69] = [
+    "rekey",
+    "rekey_verifier",
+    "set_rekey_verifier",
+    "key_epoch",
     "__constructor",
     "allow_registration",
     "auditor",
@@ -45,7 +49,6 @@ const ALLOWED_TOKEN_FUNCTIONS: [&str; 62] = [
     "confidential_transfer_from",
     "deposit",
     "deposit_with_receipt",
-    "lower_business_cap",
     "get_spender_delegation",
     "is_spender",
     "merge",
@@ -62,12 +65,11 @@ const ALLOWED_TOKEN_FUNCTIONS: [&str; 62] = [
     "verifier",
     "withdraw",
     "pilot_policy",
-    "business_deposits",
+    "retire_legacy_pilot_state",
     "set_admitted",
     "set_guardians",
     "raise_pool_cap",
     "lower_pool_cap",
-    "set_business_cap",
     "pause",
     "unpause",
     "freeze",
@@ -99,6 +101,11 @@ const ALLOWED_TOKEN_FUNCTIONS: [&str; 62] = [
     "set_opening_net",
     "open_groups",
     "write_down_group",
+    "asset_status",
+    "set_asset_status",
+    "batch_verifier",
+    "set_batch_verifier",
+    "confidential_transfer_batch",
 ];
 const ALLOWED_VERIFIER_FUNCTIONS: [&str; 5] = [
     "__constructor",
@@ -108,13 +115,17 @@ const ALLOWED_VERIFIER_FUNCTIONS: [&str; 5] = [
     "verify_proof",
 ];
 
-const ALLOWED_AUDITOR_FUNCTIONS: [&str; 6] = [
+const ALLOWED_AUDITOR_FUNCTIONS: [&str; 10] = [
     "__constructor",
+    "account_of",
+    "add_account_key",
     "get_key",
     "governor",
     "key_history",
     "register_key",
+    "registrar",
     "rotate_key",
+    "set_registrar",
 ];
 
 fn root() -> PathBuf {
@@ -235,11 +246,12 @@ fn deploy(timelock_admin: Option<Address>) -> Deployment {
             timelock.clone(),
             underlying,
             verifier.clone(),
-            auditor,
+            auditor.clone(),
             registrar.clone(),
         ),
     );
     e.mock_all_auths();
+    obiba_auditor::contract::ConfidentialAuditorContractClient::new(&e, &auditor).set_registrar(&registrar, &timelock);
     ObibaConfidentialTokenClient::new(&e, &token).set_guardians(&fixture_guardians(&e), &timelock);
     ObibaConfidentialTokenClient::new(&e, &token).create_group(&FIXTURE_GROUP, &owner, &registrar);
     e.set_auths(&[]);
@@ -254,6 +266,46 @@ fn deploy(timelock_admin: Option<Address>) -> Deployment {
         registrar,
         owner,
     }
+}
+
+pub(crate) fn holds_per_auditor_counter(e: &Env, token: &Address) -> bool {
+    use soroban_sdk::xdr::{Limits, ScAddress, WriteXdr};
+    let contract = ScAddress::try_from(token).unwrap().to_xdr(Limits::none()).unwrap();
+    e.to_ledger_snapshot().ledger_entries.iter().any(|(key, (entry, _))| {
+        let key = key.to_xdr(Limits::none()).unwrap();
+        let entry = entry.to_xdr(Limits::none()).unwrap();
+        key.windows(contract.len()).any(|w| w == contract.as_slice())
+            && [b"BusinessDeposits".as_slice(), b"business_caps".as_slice()]
+                .iter()
+                .any(|needle| entry.windows(needle.len()).any(|w| w == *needle))
+    })
+}
+
+static AUDITOR_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1_000);
+
+pub(crate) fn multiple_of_g(e: &Env, n: u32) -> BytesN<64> {
+    use stellar_contract_utils::crypto::grumpkin::Grumpkin;
+    let mut result: Option<BytesN<64>> = None;
+    let mut base = BytesN::<64>::from_array(e, &GRUMPKIN_G);
+    let mut k = n;
+    while k > 0 {
+        if k & 1 == 1 {
+            result = Some(match result {
+                Some(acc) => Grumpkin::add(e, &acc, &base),
+                None => base.clone(),
+            });
+        }
+        base = Grumpkin::add(e, &base, &base);
+        k >>= 1;
+    }
+    result.unwrap()
+}
+
+pub(crate) fn bind_auditor(e: &Env, token: &ObibaConfidentialTokenClient, account: &Address) -> u32 {
+    let id = AUDITOR_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let registry = obiba_auditor::contract::ConfidentialAuditorContractClient::new(e, &token.auditor());
+    registry.add_account_key(&id, &multiple_of_g(e, id), account, &registry.registrar().unwrap());
+    id
 }
 
 const FIXTURE_GROUP: u32 = 1;
@@ -283,8 +335,10 @@ fn try_allow(
     )
 }
 
-fn allow(d: &Deployment, account: &Address, auditor_id: u32) {
-    try_allow(d, account, auditor_id, &d.registrar).unwrap().unwrap();
+fn allow(d: &Deployment, account: &Address) -> u32 {
+    let id = bind_auditor(&d.e, &d.token, account);
+    try_allow(d, account, id, &d.registrar).unwrap().unwrap();
+    id
 }
 
 fn enroll(e: &Env, token: &Address, account: &Address, group_id: u32) {
@@ -733,19 +787,19 @@ fn registration_without_an_allowance_fails_before_the_proof_is_checked() {
 }
 
 #[test]
-fn registration_under_another_business_id_fails() {
+fn registration_under_another_auditor_id_fails() {
     let d = deploy(None);
     d.e.mock_all_auths();
     let account = Address::generate(&d.e);
-    allow(&d, &account, 1);
+    let id = allow(&d, &account);
     let result = d
         .token
-        .try_register(&account, &2, &dummy_register_data(&d.e));
+        .try_register(&account, &(id + 1), &dummy_register_data(&d.e));
     assert_eq!(
         result.err().unwrap().unwrap(),
         TokenError::WrongAuditorId.into()
     );
-    assert_eq!(d.token.registration_allowance(&account), Some(1));
+    assert_eq!(d.token.registration_allowance(&account), Some(id));
 }
 
 #[test]
@@ -753,16 +807,16 @@ fn allowed_registration_passes_the_hook_and_reaches_the_proof_check() {
     let d = deploy(None);
     d.e.mock_all_auths();
     let account = Address::generate(&d.e);
-    allow(&d, &account, 1);
+    let id = allow(&d, &account);
     let result = d
         .token
-        .try_register(&account, &1, &dummy_register_data(&d.e));
+        .try_register(&account, &id, &dummy_register_data(&d.e));
     assert!(result.is_err());
     assert_ne!(
         result.err().unwrap().unwrap(),
         TokenError::RegistrationNotAllowed.into()
     );
-    assert_eq!(d.token.registration_allowance(&account), Some(1));
+    assert_eq!(d.token.registration_allowance(&account), Some(id));
 }
 
 #[test]
@@ -778,7 +832,7 @@ fn only_the_registrar_can_allow_or_revoke_registrations() {
             .unwrap(),
         TokenError::NotRegistrar.into()
     );
-    allow(&d, &account, 1);
+    allow(&d, &account);
     assert_eq!(
         d.token
             .try_revoke_registration_allowance(&account, &outsider)
@@ -810,8 +864,35 @@ fn allowance_for_an_unknown_auditor_id_fails() {
             .err()
             .unwrap()
             .unwrap(),
-        stellar_confidential::auditor::AuditorError::AuditorNotRegistered.into()
+        TokenError::AuditorIdNotBound.into()
     );
+}
+
+#[test]
+fn an_auditor_id_serves_exactly_one_account_and_shared_ids_cannot_be_granted() {
+    let d = deploy(None);
+    d.e.mock_all_auths();
+    let first = Address::generate(&d.e);
+    let second = Address::generate(&d.e);
+    let id = allow(&d, &first);
+    assert_eq!(
+        try_allow(&d, &second, id, &d.registrar).err().unwrap().unwrap(),
+        TokenError::AuditorIdNotBound.into()
+    );
+    assert_eq!(
+        try_allow(&d, &second, 1, &d.registrar).err().unwrap().unwrap(),
+        TokenError::AuditorIdNotBound.into()
+    );
+    assert_eq!(d.token.registration_allowance(&second), None);
+    let registry = obiba_auditor::contract::ConfidentialAuditorContractClient::new(&d.e, &d.token.auditor());
+    assert!(registry
+        .try_add_account_key(&id, &multiple_of_g(&d.e, 7), &second, &d.registrar)
+        .is_err());
+    assert_eq!(registry.account_of(&id), Some(first.clone()));
+    try_allow(&d, &first, id, &d.registrar).unwrap().unwrap();
+    let own = allow(&d, &second);
+    assert_ne!(own, id);
+    assert_ne!(registry.get_key(&own), registry.get_key(&id));
 }
 
 #[test]
@@ -851,8 +932,8 @@ fn an_upgraded_token_without_a_registrar_fails_closed_until_the_timelock_sets_on
         .try_register(&account, &1, &dummy_register_data(&d.e))
         .is_err());
     d.token.set_registrar(&d.registrar, &d.timelock.address);
-    allow(&d, &account, 1);
-    assert_eq!(d.token.registration_allowance(&account), Some(1));
+    let id = allow(&d, &account);
+    assert_eq!(d.token.registration_allowance(&account), Some(id));
 }
 
 #[path = "pilot_test.rs"]
@@ -881,3 +962,9 @@ mod groups_tests;
 
 #[path = "timelock_guard_test.rs"]
 mod timelock_guard_tests;
+
+#[path = "asset_test.rs"]
+mod asset_tests;
+
+#[path = "rekey_test.rs"]
+mod rekey_tests;

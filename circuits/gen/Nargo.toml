@@ -1,2 +1,2 @@
 [workspace]
-members = ["register", "withdraw", "transfer", "set_spender", "spender_transfer", "clawback", "keys", "spend_r", "audit_open", "transfer_commit"]
+members = ["register", "withdraw", "transfer", "set_spender", "spender_transfer", "clawback", "keys", "spend_r", "audit_open", "transfer_commit", "batch_transfer_8", "recipient_open", "rekey", "checkpoint_open"]

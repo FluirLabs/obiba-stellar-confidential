@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::support::{set_spender_data, sim, spender_transfer_data, transfer_data, withdraw_data, Rng, Sim};
-use super::{dummy_register_data, next_grant};
+use super::{bind_auditor, dummy_register_data, next_grant};
 use crate::{
     OutflowScope, TokenError, BUCKET_LEDGERS, DEFAULT_GROUP_DAILY_OUTFLOW, DEFAULT_POOL_DAILY_OUTFLOW,
     HARD_POOL_CAP, MAX_ALLOWANCE_LEDGERS, MAX_OUTFLOW_LIMIT, MAX_RESERVATION_LEDGERS, USDC_UNIT, WINDOW_BUCKETS,
@@ -43,9 +43,6 @@ fn assert_invariant(s: &Sim, groups: &[u32]) {
 
 fn roomy(s: &Sim) {
     s.token.raise_pool_cap(&HARD_POOL_CAP, &s.timelock);
-    for id in 1..=3u32 {
-        s.token.set_business_cap(&id, &HARD_POOL_CAP, &s.timelock);
-    }
 }
 
 fn wide_open(s: &Sim) {
@@ -60,30 +57,32 @@ fn registration_needs_the_registrar_the_group_owner_and_a_fresh_grant() {
     let outsider = Address::generate(&s.e);
     let expiry = s.now() + 100;
     let grant = next_grant(&s.e);
+    let a_id = bind_auditor(&s.e, &s.token, &account);
+    let o_id = bind_auditor(&s.e, &s.token, &outsider);
     assert_eq!(
-        code(s.token.try_allow_registration(&account, &1, &1, &expiry, &grant, &s.registrar, &outsider)),
+        code(s.token.try_allow_registration(&account, &a_id, &1, &expiry, &grant, &s.registrar, &outsider)),
         err(TokenError::NotGroupOwner)
     );
     assert_eq!(
-        code(s.token.try_allow_registration(&account, &1, &1, &expiry, &grant, &outsider, &s.owner)),
+        code(s.token.try_allow_registration(&account, &a_id, &1, &expiry, &grant, &outsider, &s.owner)),
         err(TokenError::NotRegistrar)
     );
     assert_eq!(
-        code(s.token.try_allow_registration(&account, &1, &99, &expiry, &grant, &s.registrar, &s.owner)),
+        code(s.token.try_allow_registration(&account, &a_id, &99, &expiry, &grant, &s.registrar, &s.owner)),
         err(TokenError::UnknownGroup)
     );
     for bad in [s.now(), s.now() + MAX_ALLOWANCE_LEDGERS + 1] {
         assert_eq!(
-            code(s.token.try_allow_registration(&account, &1, &1, &bad, &grant, &s.registrar, &s.owner)),
+            code(s.token.try_allow_registration(&account, &a_id, &1, &bad, &grant, &s.registrar, &s.owner)),
             err(TokenError::AllowanceExpired)
         );
     }
     assert_eq!(
-        code(s.token.try_allow_registration(&outsider, &1, &1, &(s.now() + 518_401), &next_grant(&s.e), &s.registrar, &s.owner)),
+        code(s.token.try_allow_registration(&outsider, &o_id, &1, &(s.now() + 518_401), &next_grant(&s.e), &s.registrar, &s.owner)),
         err(TokenError::AllowanceExpired)
     );
-    s.token.allow_registration(&outsider, &1, &1, &(s.now() + 518_400), &next_grant(&s.e), &s.registrar, &s.owner);
-    s.token.allow_registration(&account, &1, &2, &expiry, &grant, &s.registrar, &s.owner);
+    s.token.allow_registration(&outsider, &o_id, &1, &(s.now() + 518_400), &next_grant(&s.e), &s.registrar, &s.owner);
+    s.token.allow_registration(&account, &a_id, &2, &expiry, &grant, &s.registrar, &s.owner);
     let auths = s.e.auths();
     let signers: std::vec::Vec<Address> = auths.iter().map(|(a, _)| a.clone()).collect();
     assert!(signers.contains(&s.registrar) && signers.contains(&s.owner));
@@ -93,21 +92,21 @@ fn registration_needs_the_registrar_the_group_owner_and_a_fresh_grant() {
             AuthorizedFunction::Contract((
                 s.token.address.clone(),
                 Symbol::new(&s.e, "allow_registration"),
-                (&account, 1u32, 2u32, expiry, &grant, &s.registrar, &s.owner).into_val(&s.e),
+                (&account, a_id, 2u32, expiry, &grant, &s.registrar, &s.owner).into_val(&s.e),
             ))
         );
     }
     assert_eq!(
-        code(s.token.try_allow_registration(&outsider, &1, &2, &expiry, &grant, &s.registrar, &s.owner)),
+        code(s.token.try_allow_registration(&outsider, &o_id, &2, &expiry, &grant, &s.registrar, &s.owner)),
         err(TokenError::GrantUsed)
     );
     s.e.set_auths(&[]);
     assert!(s
         .token
-        .try_allow_registration(&outsider, &1, &2, &expiry, &next_grant(&s.e), &s.registrar, &s.owner)
+        .try_allow_registration(&outsider, &o_id, &2, &expiry, &next_grant(&s.e), &s.registrar, &s.owner)
         .is_err());
     s.e.mock_all_auths();
-    s.token.register(&account, &1, &dummy_register_data(&s.e));
+    s.token.register(&account, &a_id, &dummy_register_data(&s.e));
     assert_eq!(s.token.group_of(&account), Some(2));
     assert_eq!(
         code(s.token.try_create_group(&2, &s.owner, &s.registrar)),
@@ -120,14 +119,16 @@ fn an_expired_allowance_cannot_register() {
     let s = sim(3, true);
     let account = Address::generate(&s.e);
     let on_time = Address::generate(&s.e);
-    s.token.allow_registration(&account, &1, &1, &(s.now() + 10), &next_grant(&s.e), &s.registrar, &s.owner);
-    s.token.allow_registration(&on_time, &1, &1, &(s.now() + 10), &next_grant(&s.e), &s.registrar, &s.owner);
+    let a_id = bind_auditor(&s.e, &s.token, &account);
+    let t_id = bind_auditor(&s.e, &s.token, &on_time);
+    s.token.allow_registration(&account, &a_id, &1, &(s.now() + 10), &next_grant(&s.e), &s.registrar, &s.owner);
+    s.token.allow_registration(&on_time, &t_id, &1, &(s.now() + 10), &next_grant(&s.e), &s.registrar, &s.owner);
     s.advance(10);
-    s.token.register(&on_time, &1, &dummy_register_data(&s.e));
+    s.token.register(&on_time, &t_id, &dummy_register_data(&s.e));
     assert_eq!(s.token.group_of(&on_time), Some(1));
     s.advance(1);
     assert_eq!(
-        code(s.token.try_register(&account, &1, &dummy_register_data(&s.e))),
+        code(s.token.try_register(&account, &a_id, &dummy_register_data(&s.e))),
         err(TokenError::AllowanceExpired)
     );
     assert_eq!(s.token.group_of(&account), None);

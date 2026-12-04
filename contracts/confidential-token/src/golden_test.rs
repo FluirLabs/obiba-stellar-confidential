@@ -130,8 +130,7 @@ fn rejected_receipt(r: &Rig, amount: i128) -> DepositReceipt {
     assert_eq!(values_without_auth_nonces(&r.d.e), before, "a rejected receipt changed a stored value");
     assert_eq!(ledger(&r.d.e).len() - before.len(), nonces + 1);
     let ttl = ttl_changes(&r.d.e, &full);
-    let expected_ttl = usize::from(receipt == DepositReceipt::BusinessCapExceeded);
-    assert_eq!(ttl, expected_ttl, "TTL extensions after a rejected receipt");
+    assert_eq!(ttl, 0, "TTL extensions after a rejected receipt");
     assert_eq!(topic_names(&r.d.e, &r.d.token.address), ["deposit_rejected"]);
     assert!(topic_names(&r.d.e, &r.sac.address).is_empty());
     std::println!("golden deposit_with_receipt amount={amount} -> {receipt:?} values_unchanged=true new_auth_nonces=1 ttl_extended_entries={ttl} events=[deposit_rejected]");
@@ -171,23 +170,18 @@ fn unset_cap(r: &Rig) {
     });
 }
 
-fn lower_business(r: &Rig, cap: i128) {
-    let guards = fixture_guardians(&r.d.e);
-    r.d.token
-        .lower_business_cap(&1, &cap, &guards.get(0).unwrap(), &guards.get(1).unwrap());
-}
-
 #[test]
-fn golden_deposit_success_moves_funds_counts_the_business_and_emits_deposit() {
+fn golden_deposit_success_moves_funds_credits_the_pool_and_emits_deposit() {
     let r = rig();
     r.d.token.deposit(&r.payer, &r.recipient, &AMOUNT);
     assert_eq!(r.sac.balance(&r.d.token.address), AMOUNT);
     assert_eq!(r.sac.balance(&r.payer), INITIAL_POOL_CAP * 2 - AMOUNT);
-    assert_eq!(r.d.token.business_deposits(&1), AMOUNT);
+    assert_eq!(r.d.token.pool_accounting().credited, AMOUNT);
+    assert!(!crate::test::holds_per_auditor_counter(&r.d.e, &r.d.token.address));
     r.d.token.deposit(&r.payer, &r.recipient, &AMOUNT);
     assert_eq!(topic_names(&r.d.e, &r.d.token.address), ["deposit"]);
     assert_eq!(topic_names(&r.d.e, &r.sac.address), ["transfer"]);
-    std::println!("golden deposit success -> reserve={} business=1:{} events=[deposit] sac_events=[transfer]", 2 * AMOUNT, 2 * AMOUNT);
+    std::println!("golden deposit success -> reserve={} credited={} events=[deposit] sac_events=[transfer]", 2 * AMOUNT, 2 * AMOUNT);
 }
 
 #[test]
@@ -201,12 +195,6 @@ fn golden_deposit_cap_errors_revert_with_their_codes_and_leave_nothing() {
     assert_eq!(rejected_deposit(&r, INITIAL_POOL_CAP + 1), 3428);
     r.d.token.deposit(&r.payer, &r.recipient, &(INITIAL_POOL_CAP - 1));
     assert_eq!(rejected_deposit(&r, 2), 3428);
-
-    let r = rig();
-    lower_business(&r, 5);
-    assert_eq!(rejected_deposit(&r, 6), 3429);
-    r.d.token.deposit(&r.payer, &r.recipient, &5);
-    assert_eq!(rejected_deposit(&r, 1), 3429);
 }
 
 #[test]
@@ -218,7 +206,8 @@ fn golden_deposit_with_receipt_success_and_each_rejection() {
     );
     assert_eq!(topic_names(&r.d.e, &r.d.token.address), ["deposit"]);
     assert_eq!(r.sac.balance(&r.d.token.address), AMOUNT);
-    assert_eq!(r.d.token.business_deposits(&1), AMOUNT);
+    assert_eq!(r.d.token.pool_accounting().credited, AMOUNT);
+    assert!(!crate::test::holds_per_auditor_counter(&r.d.e, &r.d.token.address));
     std::println!("golden deposit_with_receipt success -> Deposited events=[deposit]");
 
     let r = rig();
@@ -230,10 +219,6 @@ fn golden_deposit_with_receipt_success_and_each_rejection() {
         rejected_receipt(&r, INITIAL_POOL_CAP + 1),
         DepositReceipt::PoolCapExceeded
     );
-
-    let r = rig();
-    lower_business(&r, 5);
-    assert_eq!(rejected_receipt(&r, 6), DepositReceipt::BusinessCapExceeded);
 }
 
 #[test]

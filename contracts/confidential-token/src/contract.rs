@@ -1,15 +1,17 @@
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
+    contract, contractclient, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
     Address, Bytes, BytesN, Env, Vec,
 };
 use stellar_confidential::{
-    auditor::ConfidentialAuditorClient,
     compliance::{storage as compliance, ClawbackData, ComplianceConfig},
     storage as confidential, ConfidentialAccount, ConfidentialToken, Hooks, RegisterPayload,
     SetSpenderPayload, SpenderDelegation, SpenderTransferPayload, TransferPayload, WithdrawPayload,
 };
 use stellar_contract_utils::upgradeable::{self as upgradeable, Upgradeable};
 
+use crate::asset::{self, AssetOp, AssetStatus};
+use crate::batch;
+use crate::rekey;
 use crate::groups::{self, ExitReservation, GroupRecord, Membership, OutflowLimits, OutflowScope, PoolAccounting};
 use crate::halt::{self, HaltConfig, HaltStatus};
 use crate::pilot::{self, CapChanged, DepositReceipt, DepositRejected, GuardiansChanged, Paused, PilotPolicy, Unpaused};
@@ -28,7 +30,6 @@ pub enum TokenError {
     PilotNotAdmitted = 3426,
     PoolCapUnset = 3427,
     PoolCapExceeded = 3428,
-    BusinessCapExceeded = 3429,
     InvalidCap = 3430,
     InvalidGuardians = 3431,
     WrongDecimals = 3432,
@@ -63,6 +64,20 @@ pub enum TokenError {
     NotGroupOwner = 3461,
     GroupAlreadyAssigned = 3462,
     InvalidReservation = 3463,
+    AssetRestricted = 3464,
+    StatusNotStricter = 3465,
+    BatchSizeUnsupported = 3466,
+    InvalidBatch = 3467,
+    DuplicateSalt = 3468,
+    AuditorIdNotBound = 3469,
+    RekeyVerifierUnset = 3470,
+    DelegationLive = 3471,
+    TooManyDelegations = 3472,
+}
+
+#[contractclient(name = "AuditorRegistryClient")]
+pub trait AuditorRegistry {
+    fn account_of(e: Env, auditor_id: u32) -> Option<Address>;
 }
 
 #[contracttype]
@@ -169,7 +184,9 @@ impl ObibaConfidentialToken {
         owner: Address,
     ) {
         require_registrar(e, &registrar);
-        ConfidentialAuditorClient::new(e, &confidential::get_auditor(e)).get_key(&auditor_id);
+        if AuditorRegistryClient::new(e, &confidential::get_auditor(e)).account_of(&auditor_id) != Some(account.clone()) {
+            panic_with_error!(e, TokenError::AuditorIdNotBound);
+        }
         groups::grant_membership(
             e,
             &account,
@@ -235,6 +252,7 @@ impl ObibaConfidentialToken {
     pub fn reserve_exit(e: &Env, account: Address, amount: i128, expiry_ledger: u32) {
         account.require_auth();
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Exit);
         groups::reserve_exit(e, &account, amount, expiry_ledger);
     }
 
@@ -286,6 +304,68 @@ impl ObibaConfidentialToken {
         }
         .publish(e);
     }
+    pub fn batch_verifier(e: &Env, size: u32) -> Option<Address> {
+        batch::verifier(e, size)
+    }
+
+    pub fn set_batch_verifier(e: &Env, size: u32, verifier: Address, operator: Address) {
+        require_upgrader(e, &operator);
+        batch::set_verifier(e, size, &verifier);
+    }
+
+    pub fn confidential_transfer_batch(e: &Env, from: Address, to: Vec<Address>, data: Bytes) {
+        from.require_auth();
+        halt::require_not_halted(e);
+        asset::require(e, AssetOp::Internal);
+        pilot::require_active(e, &[&from]);
+        groups::require_ready(e);
+        for recipient in to.iter() {
+            pilot::require_active(e, &[&recipient]);
+            groups::require_same_group(e, &[&from, &recipient]);
+        }
+        batch::transfer(e, &from, &to, &data);
+    }
+
+    pub fn rekey(e: &Env, account: Address, data: Bytes) {
+        account.require_auth();
+        halt::require_not_halted(e);
+        asset::require(e, AssetOp::Internal);
+        pilot::require_active(e, &[&account]);
+        rekey::apply(e, &account, &data);
+    }
+
+    pub fn rekey_verifier(e: &Env) -> Option<Address> {
+        rekey::verifier(e)
+    }
+
+    pub fn set_rekey_verifier(e: &Env, verifier: Address, operator: Address) {
+        require_upgrader(e, &operator);
+        rekey::set_verifier(e, &verifier);
+    }
+
+    pub fn key_epoch(e: &Env, account: Address) -> u32 {
+        rekey::epoch(e, &account)
+    }
+
+    pub fn asset_status(e: &Env) -> AssetStatus {
+        asset::status(e)
+    }
+
+    pub fn set_asset_status(e: &Env, status: AssetStatus, caller: Address) {
+        if caller == Self::upgrader(e) {
+            caller.require_auth();
+        } else {
+            if !pilot::policy(e).guardians.contains(&caller) {
+                panic_with_error!(e, TokenError::InvalidGuardians);
+            }
+            caller.require_auth();
+            if status <= asset::status(e) {
+                panic_with_error!(e, TokenError::StatusNotStricter);
+            }
+        }
+        asset::set(e, status, &caller);
+    }
+
     pub fn pilot_policy(e: &Env) -> PilotPolicy {
         let state = pilot::policy(e);
         for account in &state.frozen {
@@ -296,10 +376,9 @@ impl ObibaConfidentialToken {
         state
     }
 
-    pub fn business_deposits(e: &Env, auditor_id: u32) -> i128 {
-        pilot::business_deposits(e)
-            .get(auditor_id)
-            .unwrap_or_default()
+    pub fn retire_legacy_pilot_state(e: &Env, operator: Address) {
+        require_upgrader(e, &operator);
+        pilot::retire_legacy(e);
     }
 
     pub fn set_admitted(e: &Env, account: Address, admitted: bool, registrar: Address) {
@@ -355,33 +434,15 @@ impl ObibaConfidentialToken {
     pub fn deposit_with_receipt(e: &Env, from: Address, to: Address, amount: i128) -> DepositReceipt {
         from.require_auth();
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Deposit);
         let state = pilot::require_active(e, &[&from, &to]);
-        if let Err(reason) = pilot::reserve_deposit(e, &state, &to, amount) {
+        if let Err(reason) = pilot::reserve_deposit(e, &state, amount) {
             DepositRejected { reason: reason.clone() }.publish(e);
             return reason;
         }
         groups::credit(e, &to, amount);
         confidential::deposit(e, &from, &to, amount);
         DepositReceipt::Deposited
-    }
-
-    pub fn lower_business_cap(e: &Env, auditor_id: u32, cap: i128, first: Address, second: Address) {
-        let state = pilot::policy(e);
-        pilot::require_guardians(e, &state, &first, &second);
-        if cap >= state.business_caps.get(auditor_id).unwrap_or(pilot::DEFAULT_BUSINESS_CAP) {
-            panic_with_error!(e, TokenError::InvalidCap);
-        }
-        ConfidentialAuditorClient::new(e, &confidential::get_auditor(e)).get_key(&auditor_id);
-        pilot::set_business_cap(e, auditor_id, cap);
-    }
-
-    pub fn set_business_cap(e: &Env, auditor_id: u32, cap: i128, operator: Address) {
-        require_upgrader(e, &operator);
-        if cap <= pilot::policy(e).business_caps.get(auditor_id).unwrap_or(pilot::DEFAULT_BUSINESS_CAP) {
-            panic_with_error!(e, TokenError::InvalidCap);
-        }
-        ConfidentialAuditorClient::new(e, &confidential::get_auditor(e)).get_key(&auditor_id);
-        pilot::set_business_cap(e, auditor_id, cap);
     }
 
     pub fn pause(e: &Env, first: Address, second: Address) {
@@ -527,6 +588,7 @@ pub struct ObibaHooks;
 impl Hooks for ObibaHooks {
     fn on_register(e: &Env, account: &Address, auditor_id: u32, _payload: &RegisterPayload) {
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Register);
         let group_id = groups::consume_membership(e, account, auditor_id);
         pilot::require_active(e, &[account]);
         groups::require_ready(e);
@@ -535,12 +597,12 @@ impl Hooks for ObibaHooks {
 
     fn on_deposit(e: &Env, from: &Address, to: &Address, amount: i128) {
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Deposit);
         let state = pilot::require_active(e, &[from, to]);
-        if let Err(reason) = pilot::reserve_deposit(e, &state, to, amount) {
+        if let Err(reason) = pilot::reserve_deposit(e, &state, amount) {
             let error = match reason {
                 DepositReceipt::PoolCapUnset => TokenError::PoolCapUnset,
                 DepositReceipt::PoolCapExceeded => TokenError::PoolCapExceeded,
-                DepositReceipt::BusinessCapExceeded => TokenError::BusinessCapExceeded,
                 DepositReceipt::Deposited => unreachable!(),
             };
             panic_with_error!(e, error);
@@ -550,6 +612,7 @@ impl Hooks for ObibaHooks {
 
     fn on_withdraw(e: &Env, from: &Address, to: &Address, amount: i128, _: &WithdrawPayload) {
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Exit);
         pilot::require_unfrozen(e, from, to);
         if amount < 0 {
             panic_with_error!(e, stellar_confidential::ConfidentialTokenError::NegativeAmount);
@@ -559,6 +622,7 @@ impl Hooks for ObibaHooks {
 
     fn on_transfer(e: &Env, from: &Address, to: &Address, _: &TransferPayload) {
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Internal);
         pilot::require_active(e, &[from, to]);
         groups::require_ready(e);
         groups::require_same_group(e, &[from, to]);
@@ -572,6 +636,7 @@ impl Hooks for ObibaHooks {
         _: &SpenderTransferPayload,
     ) {
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Internal);
         pilot::require_active(e, &[spender, from, to]);
         groups::require_ready(e);
         groups::require_same_group(e, &[from, to, spender]);
@@ -585,9 +650,11 @@ impl Hooks for ObibaHooks {
         _: &SetSpenderPayload,
     ) {
         halt::require_not_halted(e);
+        asset::require(e, AssetOp::Internal);
         pilot::require_active(e, &[account, spender]);
         groups::require_ready(e);
         groups::require_same_group(e, &[account, spender]);
+        rekey::note_delegate(e, account, spender);
     }
 }
 

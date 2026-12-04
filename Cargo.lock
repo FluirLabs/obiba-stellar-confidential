@@ -1194,6 +1194,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "obiba-batch-verifier"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+ "stellar-confidential",
+ "ultrahonk_soroban_verifier",
+]
+
+[[package]]
 name = "obiba-business-account"
 version = "0.1.0"
 dependencies = [
@@ -1208,6 +1217,7 @@ dependencies = [
  "ed25519-dalek",
  "obiba-auditor",
  "obiba-business-account",
+ "obiba-personal-account",
  "obiba-timelock",
  "obiba-zk-verifier",
  "serde_json",
@@ -1215,6 +1225,14 @@ dependencies = [
  "soroban-sdk",
  "stellar-confidential",
  "stellar-contract-utils",
+]
+
+[[package]]
+name = "obiba-personal-account"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "soroban-sdk",
 ]
 
 [[package]]

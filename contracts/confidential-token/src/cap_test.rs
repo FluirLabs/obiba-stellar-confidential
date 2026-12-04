@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::support::{sim, values_without_auth_nonces, withdraw_data, Rng, Sim};
-use crate::{DepositReceipt, TokenError, DEFAULT_BUSINESS_CAP, HARD_POOL_CAP, INITIAL_POOL_CAP, USDC_UNIT};
+use crate::{DepositReceipt, TokenError, HARD_POOL_CAP, INITIAL_POOL_CAP, USDC_UNIT};
 use soroban_sdk::{
     testutils::{Address as _, Events as _},
     xdr::{ContractEventBody, Limits, ScSymbol, ScVal, WriteXdr},
@@ -22,7 +22,6 @@ fn receipt_code(receipt: &DepositReceipt) -> Option<u32> {
         DepositReceipt::Deposited => None,
         DepositReceipt::PoolCapUnset => Some(TokenError::PoolCapUnset as u32),
         DepositReceipt::PoolCapExceeded => Some(TokenError::PoolCapExceeded as u32),
-        DepositReceipt::BusinessCapExceeded => Some(TokenError::BusinessCapExceeded as u32),
     }
 }
 
@@ -45,7 +44,6 @@ fn token_events(s: &Sim) -> std::vec::Vec<(std::string::String, usize)> {
 
 struct Case {
     cap: Option<i128>,
-    business_cap: Option<i128>,
     prior: i128,
     donation: i128,
     amount: i128,
@@ -63,9 +61,6 @@ fn prepare(case: &Case) -> (Sim, Address, Address) {
     if case.donation > 0 {
         s.sac.transfer(&payer, &s.token.address, &case.donation);
     }
-    if let Some(b) = case.business_cap {
-        s.token.lower_business_cap(&1, &b, &s.guardian(0), &s.guardian(1));
-    }
     match case.cap {
         Some(cap) if cap < HARD_POOL_CAP => s.token.lower_pool_cap(&cap, &s.guardian(0), &s.guardian(1)),
         Some(_) => {}
@@ -82,7 +77,7 @@ fn prepare(case: &Case) -> (Sim, Address, Address) {
 fn receipt_and_deposit_reach_the_same_decision_from_the_same_cap_function() {
     let source = include_str!("contract.rs");
     let hook = source.split("fn on_deposit").nth(1).unwrap().split("fn on_withdraw").next().unwrap();
-    let receipt = source.split("pub fn deposit_with_receipt").nth(1).unwrap().split("pub fn lower_business_cap").next().unwrap();
+    let receipt = source.split("pub fn deposit_with_receipt").nth(1).unwrap().split("pub fn pause").next().unwrap();
     for body in [hook, receipt] {
         assert_eq!(body.matches("pilot::reserve_deposit(").count(), 1);
         assert_eq!(body.matches("halt::require_not_halted(e)").count(), 1);
@@ -100,7 +95,6 @@ fn receipt_and_deposit_reach_the_same_decision_from_the_same_cap_function() {
                 1 => Some(HARD_POOL_CAP),
                 _ => Some(rng.below(scale as u64) as i128),
             },
-            business_cap: (rng.below(2) == 0).then(|| rng.below(scale as u64) as i128),
             prior: if rng.below(2) == 0 { 0 } else { rng.below(scale as u64 / 4) as i128 },
             donation: if rng.below(3) == 0 { rng.below(scale as u64 / 4) as i128 } else { 0 },
             amount: match rng.below(6) {
@@ -115,23 +109,23 @@ fn receipt_and_deposit_reach_the_same_decision_from_the_same_cap_function() {
         let receipt = b.token.deposit_with_receipt(&payer_b, &to_b, &case.amount);
         assert_eq!(direct, receipt_code(&receipt));
         assert_eq!(a.reserve(), b.reserve());
-        assert_eq!(a.token.business_deposits(&1), b.token.business_deposits(&1));
+        assert_eq!(a.token.pool_accounting(), b.token.pool_accounting());
+        assert!(!crate::test::holds_per_auditor_counter(&b.e, &b.token.address));
         *tally.entry(std::format!("{receipt:?}")).or_default() += 1;
     }
     std::println!("differential deposit vs receipt over 150 random states: {tally:?}");
-    assert_eq!(tally.len(), 4);
+    assert_eq!(tally.len(), 3);
 }
 
 #[test]
 fn a_rejected_receipt_moves_no_funds_keeps_every_value_and_emits_one_bounded_event() {
     for (case, want) in [
-        (Case { cap: None, business_cap: None, prior: 0, donation: 0, amount: 5 }, DepositReceipt::PoolCapUnset),
-        (Case { cap: Some(100), business_cap: None, prior: 60, donation: 0, amount: 41 }, DepositReceipt::PoolCapExceeded),
-        (Case { cap: Some(HARD_POOL_CAP), business_cap: Some(50), prior: 50, donation: 0, amount: 1 }, DepositReceipt::BusinessCapExceeded),
+        (Case { cap: None, prior: 0, donation: 0, amount: 5 }, DepositReceipt::PoolCapUnset),
+        (Case { cap: Some(100), prior: 60, donation: 0, amount: 41 }, DepositReceipt::PoolCapExceeded),
     ] {
         let (s, payer, recipient) = prepare(&case);
         let reserve = s.reserve();
-        let business = s.token.business_deposits(&1);
+        let accounting = s.token.pool_accounting();
         let payer_balance = s.sac.balance(&payer);
         let before = values_without_auth_nonces(&s.e);
         let receipt = s.token.deposit_with_receipt(&payer, &recipient, &case.amount);
@@ -140,20 +134,20 @@ fn a_rejected_receipt_moves_no_funds_keeps_every_value_and_emits_one_bounded_eve
         assert_eq!(receipt, want);
         assert_ne!(receipt, DepositReceipt::Deposited);
         assert_eq!(s.reserve(), reserve);
-        assert_eq!(s.token.business_deposits(&1), business);
+        assert_eq!(s.token.pool_accounting(), accounting);
         assert_eq!(s.sac.balance(&payer), payer_balance);
         assert_eq!(values_without_auth_nonces(&s.e), before);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].0, "deposit_rejected");
         assert!(events[0].1 <= 160, "event size {}", events[0].1);
         assert_eq!(sac_events, 0);
-        std::println!("rejected receipt {want:?}: reserve, business total, payer balance and stored values unchanged; one event of {} bytes", events[0].1);
+        std::println!("rejected receipt {want:?}: reserve, credited, payer balance and stored values unchanged; one event of {} bytes", events[0].1);
     }
 }
 
 #[test]
 fn a_thousand_rejected_receipts_add_no_entries_and_one_fixed_size_event_each() {
-    let case = Case { cap: Some(10), business_cap: None, prior: 10, donation: 0, amount: 1 };
+    let case = Case { cap: Some(10), prior: 10, donation: 0, amount: 1 };
     let (s, payer, recipient) = prepare(&case);
     let entries = |s: &Sim| -> usize {
         s.e.to_ledger_snapshot()
@@ -209,7 +203,7 @@ fn receipt_and_deposit_refuse_paused_frozen_unadmitted_and_halted_alike() {
         ("halted", |s, _, _| s.token.emergency_halt(&s.guardian(2))),
     ];
     for (name, setup) in setups {
-        let case = Case { cap: Some(HARD_POOL_CAP), business_cap: None, prior: 0, donation: 0, amount: 1 };
+        let case = Case { cap: Some(HARD_POOL_CAP), prior: 0, donation: 0, amount: 1 };
         let (a, pa, ra) = prepare(&case);
         let (b, pb, rb) = prepare(&case);
         setup(&a, &pa, &ra);
@@ -225,7 +219,6 @@ struct Model {
     reserve: i128,
     cap: i128,
     paused: bool,
-    totals: [i128; 3],
     balances: [i128; 3],
 }
 
@@ -242,7 +235,7 @@ fn random_sequences_match_a_reference_model() {
         for user in users.iter().chain([&donor]) {
             s.mint.mint(user, &HARD_POOL_CAP);
         }
-        let mut m = Model { reserve: 0, cap: INITIAL_POOL_CAP, paused: false, totals: [0; 3], balances: [0; 3] };
+        let mut m = Model { reserve: 0, cap: INITIAL_POOL_CAP, paused: false, balances: [0; 3] };
         let unit = USDC_UNIT * 100;
         for _ in 0..120 {
             let i = rng.below(3) as usize;
@@ -260,8 +253,6 @@ fn random_sequences_match_a_reference_model() {
                         Some(TokenError::PilotPaused as u32)
                     } else if m.reserve > m.cap || amount > m.cap - m.reserve {
                         Some(TokenError::PoolCapExceeded as u32)
-                    } else if amount > DEFAULT_BUSINESS_CAP - m.totals[i] {
-                        Some(TokenError::BusinessCapExceeded as u32)
                     } else {
                         None
                     };
@@ -270,7 +261,6 @@ fn random_sequences_match_a_reference_model() {
                     assert_eq!(got, want, "seed {seed}");
                     if got.is_none() {
                         m.reserve += amount;
-                        m.totals[i] += amount;
                         m.balances[i] += amount;
                         assert!(s.reserve() <= m.cap, "seed {seed}: accepted deposit left the reserve above the cap");
                         *counts.entry("deposit accepted").or_default() += 1;
@@ -322,9 +312,8 @@ fn random_sequences_match_a_reference_model() {
                 }
             }
             assert_eq!(s.reserve(), m.reserve, "seed {seed}");
-            for (id, total) in m.totals.iter().enumerate() {
-                assert_eq!(s.token.business_deposits(&(id as u32 + 1)), *total, "seed {seed}");
-            }
+            assert_eq!(s.token.pool_accounting().credited, m.balances.iter().sum::<i128>(), "seed {seed}");
+            assert!(!crate::test::holds_per_auditor_counter(&s.e, &s.token.address), "seed {seed}");
             assert_eq!(s.token.pilot_policy().cap, Some(m.cap));
         }
     }
@@ -333,7 +322,7 @@ fn random_sequences_match_a_reference_model() {
 
 #[test]
 fn cap_boundaries_decimals_extremes_and_signs() {
-    let case = Case { cap: Some(INITIAL_POOL_CAP), business_cap: None, prior: 0, donation: 0, amount: 0 };
+    let case = Case { cap: Some(INITIAL_POOL_CAP), prior: 0, donation: 0, amount: 0 };
     let (s, payer, recipient) = prepare(&case);
     assert_eq!(INITIAL_POOL_CAP, 5_000 * 10_000_000);
     assert_eq!(USDC_UNIT, 10i128.pow(crate::USDC_DECIMALS));
@@ -353,15 +342,14 @@ fn cap_boundaries_decimals_extremes_and_signs() {
     assert_eq!(code(s.token.try_raise_pool_cap(&(HARD_POOL_CAP + 1), &s.timelock)), Some(TokenError::InvalidCap as u32));
     s.token.raise_pool_cap(&HARD_POOL_CAP, &s.timelock);
     assert_eq!(code(s.token.try_deposit(&payer, &recipient, &(HARD_POOL_CAP - INITIAL_POOL_CAP + 1))), Some(TokenError::PoolCapExceeded as u32));
-    assert_eq!(code(s.token.try_deposit(&payer, &recipient, &(DEFAULT_BUSINESS_CAP - INITIAL_POOL_CAP + 1))), Some(TokenError::BusinessCapExceeded as u32));
-    s.token.deposit(&payer, &recipient, &(DEFAULT_BUSINESS_CAP - INITIAL_POOL_CAP));
-    assert_eq!(s.token.business_deposits(&1), DEFAULT_BUSINESS_CAP);
-    assert_eq!(code(s.token.try_deposit(&payer, &recipient, &1)), Some(TokenError::BusinessCapExceeded as u32));
+    s.token.deposit(&payer, &recipient, &(HARD_POOL_CAP - INITIAL_POOL_CAP));
+    assert_eq!(s.reserve(), HARD_POOL_CAP);
+    assert_eq!(code(s.token.try_deposit(&payer, &recipient, &1)), Some(TokenError::PoolCapExceeded as u32));
 }
 
 #[test]
 fn two_deposits_in_one_ledger_that_together_cross_the_cap_admit_exactly_one() {
-    let case = Case { cap: Some(1_000), business_cap: None, prior: 0, donation: 0, amount: 0 };
+    let case = Case { cap: Some(1_000), prior: 0, donation: 0, amount: 0 };
     let (s, first, recipient) = prepare(&case);
     let second = s.user(2);
     s.mint.mint(&second, &1_000);
@@ -376,11 +364,11 @@ fn two_deposits_in_one_ledger_that_together_cross_the_cap_admit_exactly_one() {
 
 #[test]
 fn a_direct_donation_counts_against_the_cap_and_never_blocks_withdrawals() {
-    let case = Case { cap: Some(1_000), business_cap: None, prior: 400, donation: 0, amount: 0 };
+    let case = Case { cap: Some(1_000), prior: 400, donation: 0, amount: 0 };
     let (s, payer, recipient) = prepare(&case);
     s.sac.transfer(&payer, &s.token.address, &600);
     assert_eq!(s.reserve(), 1_000);
-    assert_eq!(s.token.business_deposits(&1), 400);
+    assert_eq!(s.token.pool_accounting().credited, 400);
     assert_eq!(code(s.token.try_deposit(&payer, &recipient, &1)), Some(TokenError::PoolCapExceeded as u32));
     s.sac.transfer(&payer, &s.token.address, &1);
     assert!(s.reserve() > 1_000);

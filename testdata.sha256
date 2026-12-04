@@ -24,3 +24,5 @@ e734aafaaf839f918d3ce5f3e9d498134ef3da4f84c947b95314906922305c57  ./zk/set_spend
 8b6cfa3e3f82ff00a83b6e408038ad707a0f24f922ef30c9049799ded2b077fa  ./zk/transfer/public_inputs
 a209dbf106604f7d51cdb2afe998caf89b134d4c7fb35933a65f5a690c7d5b45  ./zk/withdraw/proof
 546b8cd8d5c8d8f9a2387110b249a6958d5f108598b29a3f1f374f14a915703d  ./zk/withdraw/public_inputs
+9db5b92d3562d05851ba87e545301b0b3df9beb1597fa836de20e280af565236  ./vks/batch_transfer_8.vk.bin
+1019d441c41da83dc6eeb63aaae2588c02d42fab61e191b4bc9d4ce533cd9820  ./vks/rekey.vk.bin

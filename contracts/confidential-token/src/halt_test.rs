@@ -34,7 +34,7 @@ fn every_function_under_normal_paused_halted_and_both_with_and_without_freeze() 
                 let second = s.user(1);
                 let spender = s.user(1);
                 let pending = Address::generate(&s.e);
-                s.allow(&pending, 1, 1, &s.registrar);
+                let pending_id = s.allow(&pending, 1, &s.registrar);
                 s.mint.mint(&first, &1_000);
                 s.token.deposit(&first, &first, &500);
                 if frozen {
@@ -60,7 +60,7 @@ fn every_function_under_normal_paused_halted_and_both_with_and_without_freeze() 
                 };
                 let e = &s.e;
                 let checks: std::vec::Vec<(&str, Option<u32>, Option<u32>)> = std::vec![
-                    ("register", code(s.token.try_register(&pending, &1, &dummy_register_data(e))), gated(true)),
+                    ("register", code(s.token.try_register(&pending, &pending_id, &dummy_register_data(e))), gated(true)),
                     ("deposit", code(s.token.try_deposit(&first, &second, &1)), gated(true)),
                     ("deposit_to_frozen", code(s.token.try_deposit(&second, &first, &0)), gated(true)),
                     (
@@ -91,7 +91,7 @@ fn every_function_under_normal_paused_halted_and_both_with_and_without_freeze() 
                 for view in [
                     code(s.token.try_pilot_policy()),
                     code(s.token.try_halt_status()),
-                    code(s.token.try_business_deposits(&1)),
+                    code(s.token.try_pool_accounting()),
                     code(s.token.try_registration_allowance(&pending)),
                     code(s.token.try_upgrader()),
                     code(s.token.try_registrar()),
@@ -125,7 +125,7 @@ fn governance_and_guardian_controls_stay_available_during_a_halt() {
     s.token.freeze(&user, &s.timelock);
     s.token.unfreeze(&user, &s.timelock);
     s.token.unpause(&s.timelock);
-    s.token.set_business_cap(&1, &(crate::DEFAULT_BUSINESS_CAP + 1), &s.timelock);
+    s.token.retire_legacy_pilot_state(&s.timelock);
     assert!(s.token.halt_status().halted);
 }
 

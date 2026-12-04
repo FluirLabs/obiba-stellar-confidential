@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["contracts/zk-verifier", "contracts/confidential-token", "contracts/timelock", "contracts/auditor", "contracts/business-account"]
+members = ["contracts/zk-verifier", "contracts/confidential-token", "contracts/timelock", "contracts/auditor", "contracts/business-account", "contracts/batch-verifier", "contracts/personal-account"]
 
 [workspace.package]
 edition = "2021"

@@ -111,11 +111,11 @@ pub(crate) fn sim(guardian_count: u32, accept_all: bool) -> Sim {
     e.mock_all_auths();
     let client = ObibaConfidentialTokenClient::new(&e, &token);
     client.set_guardians(&guardians, &timelock);
-    let point = BytesN::<64>::from_array(&e, &GRUMPKIN_G);
     let auditors = obiba_auditor::contract::ConfidentialAuditorContractClient::new(&e, &auditor);
     for id in 2..=3u32 {
-        auditors.register_key(&id, &point, &timelock);
+        auditors.register_key(&id, &super::multiple_of_g(&e, id), &timelock);
     }
+    auditors.set_registrar(&registrar, &timelock);
     for id in 1..=3u32 {
         client.create_group(&id, &owner, &registrar);
     }
@@ -158,7 +158,8 @@ impl Sim {
         address
     }
 
-    pub fn allow(&self, account: &Address, auditor_id: u32, group_id: u32, registrar: &Address) {
+    pub fn allow(&self, account: &Address, group_id: u32, registrar: &Address) -> u32 {
+        let auditor_id = super::bind_auditor(&self.e, &self.token, account);
         self.token.allow_registration(
             account,
             &auditor_id,
@@ -168,6 +169,7 @@ impl Sim {
             registrar,
             &self.owner,
         );
+        auditor_id
     }
 
     pub fn guardian(&self, i: u32) -> Address {

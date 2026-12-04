@@ -126,9 +126,9 @@ fn both_deposit_interfaces_credit_only_the_registered_recipient_bucket() {
             );
         }
         expected[bucket] += units;
-        assert!(f.token.business_deposits(&1) == 0);
-        assert!(f.token.business_deposits(&2) == expected[0]);
-        assert!(f.token.business_deposits(&3) == expected[1]);
+        assert!(f.token.group_record(&1).net == 0);
+        assert!(f.token.group_record(&2).net == expected[0]);
+        assert!(f.token.group_record(&3).net == expected[1]);
     }
 }
 

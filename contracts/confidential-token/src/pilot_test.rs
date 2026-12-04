@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::{deploy, dummy_register_data, fixture_guardians, wasm};
-use crate::{DepositReceipt, TokenError, DEFAULT_BUSINESS_CAP, HARD_POOL_CAP, INITIAL_POOL_CAP, USDC_DECIMALS};
+use crate::{DepositReceipt, TokenError, HARD_POOL_CAP, INITIAL_POOL_CAP, USDC_DECIMALS};
 use soroban_sdk::{
     testutils::{Address as _, AuthorizedFunction},
     token::{StellarAssetClient, TokenClient},
@@ -61,7 +61,7 @@ fn paused_by_frozen_matrix_exercises_every_token_hook() {
             account(&d.e, &d.token.address, address, 1);
             d.token.set_admitted(address, &true, &d.registrar);
         }
-        super::allow(&d, &pending, 1);
+        let pending_id = super::allow(&d, &pending);
         if frozen {
             for address in [&first, &pending] {
                 d.token.freeze(address, admin);
@@ -149,7 +149,7 @@ fn paused_by_frozen_matrix_exercises_every_token_hook() {
 
         assert_gate(
             d.token
-                .try_register(&pending, &1, &dummy_register_data(&d.e))
+                .try_register(&pending, &pending_id, &dummy_register_data(&d.e))
                 .err()
                 .and_then(Result::ok),
             blocked,
@@ -225,7 +225,7 @@ fn paused_by_frozen_matrix_exercises_every_token_hook() {
                 .and_then(Result::ok),
             None,
         );
-        assert_eq!(d.token.registration_allowance(&pending), Some(1));
+        assert_eq!(d.token.registration_allowance(&pending), Some(pending_id));
     }
 }
 
@@ -245,7 +245,6 @@ fn seven_decimal_cap_counts_donations_and_rejects_two_deposits_that_cross_it() {
     assert_eq!(USDC_DECIMALS, 7);
     assert_eq!(d.token.pilot_policy().cap, Some(50_000_000_000));
     assert_eq!(HARD_POOL_CAP, 1_000_000_000_000);
-    assert_eq!(DEFAULT_BUSINESS_CAP, 250_000_000_000);
     StellarAssetClient::new(&d.e, &asset).mint(&payer, &(INITIAL_POOL_CAP * 2));
     d.token.deposit(&payer, &recipient, &(INITIAL_POOL_CAP - 3));
     assert_eq!(
@@ -257,7 +256,6 @@ fn seven_decimal_cap_counts_donations_and_rejects_two_deposits_that_cross_it() {
         TokenError::PoolCapExceeded.into()
     );
     sac.transfer(&payer, &d.token.address, &2);
-    assert_eq!(d.token.business_deposits(&1), INITIAL_POOL_CAP - 3);
     assert_eq!(
         d.token
             .try_deposit(&payer, &recipient, &2)
@@ -285,10 +283,11 @@ fn seven_decimal_cap_counts_donations_and_rejects_two_deposits_that_cross_it() {
 }
 
 #[test]
-fn default_business_budget_applies_across_accounts_even_after_allowlist_changes() {
+fn deposits_to_accounts_sharing_an_auditor_id_are_bounded_only_by_the_pool_cap() {
     let d = deploy(None);
     d.e.mock_all_auths();
     let asset = d.token.underlying_asset();
+    let sac = TokenClient::new(&d.e, &asset);
     let payer = Address::generate(&d.e);
     let first = Address::generate(&d.e);
     let second = Address::generate(&d.e);
@@ -298,8 +297,8 @@ fn default_business_budget_applies_across_accounts_even_after_allowlist_changes(
     account(&d.e, &d.token.address, &first, 1);
     account(&d.e, &d.token.address, &second, 1);
     d.token.raise_pool_cap(&HARD_POOL_CAP, &d.timelock.address);
-    StellarAssetClient::new(&d.e, &asset).mint(&payer, &HARD_POOL_CAP);
-    d.token.deposit(&payer, &first, &(DEFAULT_BUSINESS_CAP - 1));
+    StellarAssetClient::new(&d.e, &asset).mint(&payer, &(HARD_POOL_CAP + 1));
+    d.token.deposit(&payer, &first, &(HARD_POOL_CAP / 2));
     d.token.set_admitted(&first, &false, &d.registrar);
     assert_eq!(
         d.token
@@ -309,19 +308,17 @@ fn default_business_budget_applies_across_accounts_even_after_allowlist_changes(
             .unwrap(),
         TokenError::PilotNotAdmitted.into()
     );
-    d.token.deposit(&payer, &second, &1);
+    d.token.deposit(&payer, &second, &(HARD_POOL_CAP / 2));
     assert_eq!(
         d.token
             .try_deposit(&payer, &second, &1)
             .err()
             .unwrap()
             .unwrap(),
-        TokenError::BusinessCapExceeded.into()
+        TokenError::PoolCapExceeded.into()
     );
-    d.token
-        .set_business_cap(&1, &(DEFAULT_BUSINESS_CAP + 1), &d.timelock.address);
-    d.token.deposit(&payer, &second, &1);
-    assert_eq!(d.token.business_deposits(&1), DEFAULT_BUSINESS_CAP + 1);
+    assert_eq!(sac.balance(&d.token.address), HARD_POOL_CAP);
+    assert!(!crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
 }
 
 #[test]
@@ -333,7 +330,7 @@ fn setters_enforce_authority_direction_hard_cap_and_two_distinct_guardian_signat
     let outsider = Address::generate(&d.e);
     for err in [
         d.token.try_raise_pool_cap(&HARD_POOL_CAP, &outsider).err(),
-        d.token.try_set_business_cap(&1, &1, &outsider).err(),
+        d.token.try_retire_legacy_pilot_state(&outsider).err(),
         d.token.try_set_guardians(&guards, &outsider).err(),
         d.token.try_freeze(&outsider, &outsider).err(),
         d.token.try_unfreeze(&outsider, &outsider).err(),
@@ -484,7 +481,7 @@ fn an_unset_cap_rejects_every_deposit_until_the_timelock_sets_one() {
     );
     assert_eq!(sac.balance(&d.token.address), 0);
     assert_eq!(sac.balance(&payer), 10);
-    assert_eq!(d.token.business_deposits(&1), 0);
+    assert!(!crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
     let guards = fixture_guardians(&d.e);
     assert_eq!(
         d.token
@@ -500,13 +497,11 @@ fn an_unset_cap_rejects_every_deposit_until_the_timelock_sets_one() {
         DepositReceipt::Deposited
     );
     assert_eq!(sac.balance(&d.token.address), 1);
-    assert_eq!(d.token.business_deposits(&1), 1);
     assert_eq!(
         d.token.deposit_with_receipt(&payer, &recipient, &1),
         DepositReceipt::PoolCapExceeded
     );
     assert_eq!(sac.balance(&d.token.address), 1);
-    assert_eq!(d.token.business_deposits(&1), 1);
 }
 
 #[test]
@@ -535,7 +530,6 @@ fn rejected_receipts_move_nothing_and_a_lowered_cap_never_traps_withdrawals() {
         .lower_pool_cap(&1, &guards.get(0).unwrap(), &guards.get(2).unwrap());
     assert_eq!(d.token.pilot_policy().cap, Some(1));
     assert_eq!(sac.balance(&d.token.address), INITIAL_POOL_CAP);
-    assert_eq!(d.token.business_deposits(&1), INITIAL_POOL_CAP);
     assert!(matches!(d.token.try_merge(&recipient), Ok(Ok(()))));
     let withdraw = d.token.try_withdraw(&recipient, &payer, &1, &Bytes::new(&d.e)).err();
     for gate in [
@@ -547,17 +541,12 @@ fn rejected_receipts_move_nothing_and_a_lowered_cap_never_traps_withdrawals() {
     ] {
         assert_ne!(withdraw.and_then(Result::ok), Some(gate.into()));
     }
-    d.token.lower_business_cap(
-        &1,
-        &(INITIAL_POOL_CAP - 1),
-        &guards.get(1).unwrap(),
-        &guards.get(2).unwrap(),
-    );
     d.token.raise_pool_cap(&HARD_POOL_CAP, &d.timelock.address);
     assert_eq!(
         d.token.deposit_with_receipt(&payer, &recipient, &1),
-        DepositReceipt::BusinessCapExceeded
+        DepositReceipt::Deposited
     );
+    assert!(!crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
 }
 
 #[test]
@@ -633,4 +622,31 @@ fn clawback_needs_the_timelock_a_frozen_account_and_an_export_destination() {
             .unwrap(),
         not_frozen
     );
+}
+
+#[test]
+fn an_upgraded_pilot_ledger_drops_its_per_auditor_counters_and_keeps_its_policy() {
+    let d = deploy(None);
+    d.e.mock_all_auths();
+    let guards = fixture_guardians(&d.e);
+    let before = d.token.pilot_policy();
+    d.e.as_contract(&d.token.address, || crate::pilot::plant_legacy(&d.e));
+    assert!(crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
+    assert_eq!(d.token.pilot_policy(), before);
+    let outsider = Address::generate(&d.e);
+    assert_eq!(
+        d.token.try_retire_legacy_pilot_state(&outsider).err().unwrap().unwrap(),
+        TokenError::NotUpgrader.into()
+    );
+    assert!(crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
+    d.token.retire_legacy_pilot_state(&d.timelock.address);
+    assert!(!crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
+    assert_eq!(d.token.pilot_policy(), before);
+    d.token.retire_legacy_pilot_state(&d.timelock.address);
+    assert_eq!(d.token.pilot_policy(), before);
+
+    d.e.as_contract(&d.token.address, || crate::pilot::plant_legacy(&d.e));
+    d.token.pause(&guards.get(0).unwrap(), &guards.get(1).unwrap());
+    assert!(!crate::test::holds_per_auditor_counter(&d.e, &d.token.address));
+    assert!(d.token.pilot_policy().paused);
 }

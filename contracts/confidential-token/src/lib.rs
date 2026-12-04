@@ -1,9 +1,12 @@
 #![no_std]
 
+mod asset;
+mod batch;
 mod contract;
 mod groups;
 mod halt;
 mod pilot;
+mod rekey;
 
 #[cfg(test)]
 mod test;
@@ -18,9 +21,12 @@ pub use halt::{
     MAX_HALT_BUDGET, MAX_HALT_HOLD, MIN_HALT_HOLD, MIN_HALT_WINDOW,
 };
 pub use pilot::{
-    DepositReceipt, PilotPolicy, DEFAULT_BUSINESS_CAP, HARD_POOL_CAP, INITIAL_POOL_CAP, USDC_DECIMALS, USDC_UNIT,
+    DepositReceipt, PilotPolicy, HARD_POOL_CAP, INITIAL_POOL_CAP, USDC_DECIMALS, USDC_UNIT,
 };
 
+pub use asset::AssetStatus;
+pub use batch::{BatchData, BatchLine, BatchPayload};
+pub use rekey::{RekeyData, RekeyPayload};
 pub use contract::{
     ObibaConfidentialToken, ObibaConfidentialTokenClient, RegistrationAllowed, TokenError,
 };

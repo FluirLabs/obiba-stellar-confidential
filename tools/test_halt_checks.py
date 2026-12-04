@@ -71,7 +71,7 @@ class HaltChecks(unittest.TestCase):
     def test_each_pilot_field_that_differs_from_the_live_chain_is_reported(self):
         changes = {
             "cap": "1", "paused": True, "admitted": [trc.G1], "frozen": [trc.G2],
-            "guardians": [trc.G1, trc.G2], "business_caps": {"1": "5"},
+            "guardians": [trc.G1, trc.G2],
         }
         for field, value in changes.items():
             live = trc.live_pilot()
@@ -79,6 +79,10 @@ class HaltChecks(unittest.TestCase):
             self.chain.views[(tvd.TOKEN, "pilot_policy")] = live
             findings = self.findings()
             self.assertIn(f"pilot: {field} differs from the manifest", findings, field)
+        live = trc.live_pilot()
+        live["business_caps"] = {"1": "5"}
+        self.chain.views[(tvd.TOKEN, "pilot_policy")] = live
+        self.assertIn("pilot: live policy still publishes per-auditor caps", self.findings())
 
     def test_guardian_holders_differing_only_by_case_count_as_one(self):
         self.manifest["signers"] += [

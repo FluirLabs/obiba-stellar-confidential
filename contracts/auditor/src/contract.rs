@@ -12,6 +12,8 @@ use stellar_confidential::auditor::{
 pub enum AuditorContractError {
     NotGovernor = 3430,
     NoKeyHistory = 3431,
+    NotRegistrar = 3432,
+    PointInUse = 3433,
 }
 
 #[contracttype]
@@ -25,6 +27,9 @@ pub struct KeyRecord {
 enum AuditorContractKey {
     Governor,
     History(u32),
+    Registrar,
+    Owner(u32),
+    Point(BytesN<64>),
 }
 
 #[contractevent]
@@ -37,6 +42,20 @@ pub struct AuditorKeyChanged {
     pub from_ledger: u32,
 }
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuditorRegistrarChanged {
+    pub registrar: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountKeyAdded {
+    #[topic]
+    pub auditor_id: u32,
+    pub account: Address,
+}
+
 #[contract]
 pub struct ConfidentialAuditorContract;
 
@@ -46,8 +65,48 @@ impl ConfidentialAuditorContract {
         e.storage()
             .instance()
             .set(&AuditorContractKey::Governor, &governor);
+        claim_point(e, &point);
         auditor::register_key(e, auditor_id, &point);
         record(e, auditor_id, &point);
+    }
+
+    pub fn registrar(e: &Env) -> Option<Address> {
+        e.storage().instance().get(&AuditorContractKey::Registrar)
+    }
+
+    pub fn set_registrar(e: &Env, registrar: Address, operator: Address) {
+        require_governor(e, &operator);
+        e.storage()
+            .instance()
+            .set(&AuditorContractKey::Registrar, &registrar);
+        AuditorRegistrarChanged { registrar }.publish(e);
+    }
+
+    pub fn add_account_key(e: &Env, auditor_id: u32, point: BytesN<64>, account: Address, registrar: Address) {
+        if Self::registrar(e) != Some(registrar.clone()) {
+            panic_with_error!(e, AuditorContractError::NotRegistrar);
+        }
+        registrar.require_auth();
+        claim_point(e, &point);
+        auditor::register_key(e, auditor_id, &point);
+        record(e, auditor_id, &point);
+        let key = AuditorContractKey::Owner(auditor_id);
+        e.storage().persistent().set(&key, &account);
+        e.storage()
+            .persistent()
+            .extend_ttl(&key, AUDITOR_KEY_TTL_THRESHOLD, AUDITOR_KEY_EXTEND_AMOUNT);
+        AccountKeyAdded { auditor_id, account }.publish(e);
+    }
+
+    pub fn account_of(e: &Env, auditor_id: u32) -> Option<Address> {
+        let key = AuditorContractKey::Owner(auditor_id);
+        let owner: Option<Address> = e.storage().persistent().get(&key);
+        if owner.is_some() {
+            e.storage()
+                .persistent()
+                .extend_ttl(&key, AUDITOR_KEY_TTL_THRESHOLD, AUDITOR_KEY_EXTEND_AMOUNT);
+        }
+        owner
     }
 
     pub fn governor(e: &Env) -> Address {
@@ -77,12 +136,14 @@ impl ConfidentialAuditorContract {
 impl ConfidentialAuditor for ConfidentialAuditorContract {
     fn register_key(e: &Env, auditor_id: u32, point: BytesN<64>, operator: Address) {
         require_governor(e, &operator);
+        claim_point(e, &point);
         auditor::register_key(e, auditor_id, &point);
         record(e, auditor_id, &point);
     }
 
     fn rotate_key(e: &Env, auditor_id: u32, new_point: BytesN<64>, operator: Address) {
         require_governor(e, &operator);
+        claim_point(e, &new_point);
         auditor::rotate_key(e, auditor_id, &new_point);
         record(e, auditor_id, &new_point);
     }
@@ -93,6 +154,17 @@ fn require_governor(e: &Env, operator: &Address) {
         panic_with_error!(e, AuditorContractError::NotGovernor);
     }
     operator.require_auth();
+}
+
+fn claim_point(e: &Env, point: &BytesN<64>) {
+    let key = AuditorContractKey::Point(point.clone());
+    if e.storage().persistent().has(&key) {
+        panic_with_error!(e, AuditorContractError::PointInUse);
+    }
+    e.storage().persistent().set(&key, &());
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, AUDITOR_KEY_TTL_THRESHOLD, AUDITOR_KEY_EXTEND_AMOUNT);
 }
 
 fn record(e: &Env, auditor_id: u32, point: &BytesN<64>) {

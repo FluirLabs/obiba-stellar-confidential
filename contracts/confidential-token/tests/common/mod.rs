@@ -1,7 +1,8 @@
 #![allow(dead_code)]
 
-use std::{fs, io::Read, path::PathBuf, process::Command};
+use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::PathBuf, process::Command};
 
+use obiba_auditor::contract::ConfidentialAuditorContractClient;
 use obiba_confidential_token::ObibaConfidentialTokenClient;
 use serde_json::Value;
 use soroban_poseidon::poseidon2_hash;
@@ -163,10 +164,11 @@ pub struct World {
     pub token: ObibaConfidentialTokenClient<'static>,
     pub sac: StellarAssetClient<'static>,
     pub addr_f: String,
-    pub k_aud: String,
+    pub k_system: String,
     pub admin: Address,
     pub owner: Address,
     pub auditor: Address,
+    pub auditor_keys: RefCell<BTreeMap<std::string::String, (u32, String)>>,
 }
 
 pub fn world() -> World {
@@ -220,6 +222,7 @@ pub fn world() -> World {
             admin.clone(),
         ),
     );
+    ConfidentialAuditorContractClient::new(&e, &auditor).set_registrar(&admin, &admin);
     ObibaConfidentialTokenClient::new(&e, &token).set_guardians(&fixture_guardians(&e), &admin);
     let owner = Address::generate(&e);
     ObibaConfidentialTokenClient::new(&e, &token).create_group(&GROUP, &owner, &admin);
@@ -229,19 +232,48 @@ pub fn world() -> World {
         sac: StellarAssetClient::new(&e, &underlying),
         e,
         addr_f,
-        k_aud,
+        k_system: k_aud,
         admin,
         owner,
         auditor,
+        auditor_keys: RefCell::new(BTreeMap::new()),
     }
 }
 
-pub fn register(w: &World, sk: &str) -> Address {
-    register_with(w, sk, AUDITOR_ID)
+pub fn bind_auditor(w: &World, account: &Address) -> u32 {
+    let k = random_field();
+    let point = key_point(&w.e, &keys(&k, "0x1", "0x1"), "y_x", "y_y");
+    let registry = ConfidentialAuditorContractClient::new(&w.e, &w.auditor);
+    let id = loop {
+        let candidate = 2 + random_below(u32::MAX as u128 - 2) as u32;
+        if registry.try_get_key(&candidate).is_err() {
+            break candidate;
+        }
+    };
+    registry.add_account_key(&id, &point, account, &w.admin);
+    w.auditor_keys
+        .borrow_mut()
+        .insert(account.to_string().to_string(), (id, k));
+    id
 }
 
-pub fn register_with(w: &World, sk: &str, auditor_id: u32) -> Address {
+pub fn auditor_id_of(w: &World, account: &Address) -> u32 {
+    w.auditor_keys.borrow()[&account.to_string().to_string()].0
+}
+
+pub fn k_aud(w: &World, account: &Address) -> String {
+    w.auditor_keys.borrow()[&account.to_string().to_string()].1.clone()
+}
+
+pub fn register(w: &World, sk: &str) -> Address {
     let account = Address::generate(&w.e);
+    let auditor_id = bind_auditor(w, &account);
+    register_as(w, sk, &account, auditor_id);
+    account
+}
+
+pub fn register_as(w: &World, sk: &str, account: &Address, auditor_id: u32) {
+    let account = account.clone();
     let acct_f = address_to_field(&w.e, &account);
     let p = prove("register", &[sk.into(), w.addr_f.clone(), acct_f]);
     let data = RegisterData {
@@ -253,7 +285,6 @@ pub fn register_with(w: &World, sk: &str, auditor_id: u32) -> Address {
     };
     allow(w, &account, auditor_id);
     w.token.register(&account, &auditor_id, &data.to_xdr(&w.e));
-    account
 }
 
 pub fn grant(e: &Env) -> BytesN<32> {

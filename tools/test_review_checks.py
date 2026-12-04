@@ -16,7 +16,7 @@ G3 = "GDWUSKGGFDI4FRXK5EBTRECZSVQSSWJHHJOGH6JWG3AUMFFMQ435DIAG"
 
 def live_pilot():
     return {"cap": "50000000000", "paused": False, "admitted": [], "frozen": [],
-            "guardians": [G1, G2, G3], "business_caps": {}}
+            "guardians": [G1, G2, G3]}
 
 
 class PilotChecks(unittest.TestCase):
@@ -55,6 +55,13 @@ class PilotChecks(unittest.TestCase):
             {"key": G3, "account": "guardian", "holder": "grace", "custody": "hardware key"},
         ]
         self.assertTrue(any("guardian" in f for f in self.findings()), self.findings())
+
+    def test_per_auditor_amount_exports_and_caps_are_reported(self):
+        self.chain.exported |= {"business_deposits"}
+        self.chain.views[(tvd.TOKEN, "pilot_policy")] = {**live_pilot(), "business_caps": {"1": "10"}}
+        findings = self.findings()
+        self.assertTrue(any("per-auditor amount views" in f for f in findings), findings)
+        self.assertTrue(any("per-auditor caps" in f for f in findings), findings)
 
     def test_review_business_accounts_in_the_manifest_are_checked(self):
         self.manifest["contracts"]["business_accounts"] = ["CBUSINESS"]
