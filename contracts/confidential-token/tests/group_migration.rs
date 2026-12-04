@@ -148,7 +148,8 @@ fn a_funded_token_with_delegations_upgrades_and_reopens_only_after_reconciled_gr
         (timelock.clone(), 1u32, BytesN::<64>::from_array(&e, &GRUMPKIN_G)),
     );
     let auditors = obiba_auditor::contract::ConfidentialAuditorContractClient::new(&e, &auditor);
-    auditors.register_key(&2, &BytesN::<64>::from_array(&e, &GRUMPKIN_G), &timelock);
+    let g = BytesN::<64>::from_array(&e, &GRUMPKIN_G);
+    auditors.register_key(&2, &stellar_contract_utils::crypto::grumpkin::Grumpkin::add(&e, &g, &g), &timelock);
     let asset = e.register_stellar_asset_contract_v2(Address::generate(&e)).address();
     let registrar = Address::generate(&e);
     let verifier = e.register(AcceptAll, ());
