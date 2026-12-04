@@ -5,10 +5,9 @@ use crate::{DepositReceipt, DEFAULT_HALT_BUDGET, DEFAULT_HALT_MIN_HOLD, DEFAULT_
 use soroban_sdk::{
     testutils::{Address as _, Events as _},
     vec,
-    xdr::{ContractEventBody, ScSymbol, ScVal, ToXdr},
-    Address, Bytes,
+    xdr::{ContractEventBody, ScSymbol, ScVal},
+    Address,
 };
-use stellar_confidential::compliance::ClawbackData;
 
 fn names(s: &Sim) -> std::vec::Vec<std::string::String> {
     s.e.events()
@@ -35,7 +34,7 @@ fn emits(s: &Sim, label: &str, wanted: &str) {
 #[test]
 fn every_governed_action_and_refused_receipt_emits_its_event() {
     let s = sim(3, true);
-    let user = s.user(1);
+    let user = s.bound_user_in(1);
     let other = Address::generate(&s.e);
     let destination = Address::generate(&s.e);
     s.mint.mint(&user, &1_000);
@@ -56,8 +55,10 @@ fn every_governed_action_and_refused_receipt_emits_its_event() {
     emits(&s, "unpause", "unpaused");
     s.token.freeze(&user, &s.timelock);
     emits(&s, "freeze", "frozen");
-    let data = ClawbackData { proof: Bytes::new(&s.e) }.to_xdr(&s.e);
-    s.token.clawback(&user, &100, &Some(destination.clone()), &data, &s.timelock);
+    s.comply(&user);
+    s.authorize_claw(&user, 100, &destination);
+    emits(&s, "authorize_clawback", "clawback_authorized");
+    s.token.clawback(&user, &s.claw_data());
     emits(&s, "clawback", "clawback");
     assert_eq!(s.sac.balance(&destination), 100);
     s.token.unfreeze(&user, &s.timelock);

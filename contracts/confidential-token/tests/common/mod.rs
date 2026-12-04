@@ -169,6 +169,7 @@ pub struct World {
     pub owner: Address,
     pub auditor: Address,
     pub auditor_keys: RefCell<BTreeMap<std::string::String, (u32, String)>>,
+    pub compliance: Address,
 }
 
 pub fn world() -> World {
@@ -223,6 +224,9 @@ pub fn world() -> World {
         ),
     );
     ConfidentialAuditorContractClient::new(&e, &auditor).set_registrar(&admin, &admin);
+    ConfidentialAuditorContractClient::new(&e, &auditor).set_ledger(&token, &admin);
+    let compliance = Address::generate(&e);
+    ConfidentialAuditorContractClient::new(&e, &auditor).set_compliance_registrar(&compliance, &admin);
     ObibaConfidentialTokenClient::new(&e, &token).set_guardians(&fixture_guardians(&e), &admin);
     let owner = Address::generate(&e);
     ObibaConfidentialTokenClient::new(&e, &token).create_group(&GROUP, &owner, &admin);
@@ -237,6 +241,7 @@ pub fn world() -> World {
         owner,
         auditor,
         auditor_keys: RefCell::new(BTreeMap::new()),
+        compliance,
     }
 }
 

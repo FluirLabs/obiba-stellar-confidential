@@ -36,7 +36,10 @@ const GRUMPKIN_G: [u8; 64] = [
     0, 0, 0, 0, 0, 0, 0, 2, 0xcf, 0x13, 0x5e, 0x75, 0x06, 0xa4, 0x5d, 0x63, 0x2d, 0x27, 0x0d, 0x45,
     0xf1, 0x18, 0x12, 0x94, 0x83, 0x3f, 0xc4, 0x8d, 0x82, 0x3f, 0x27, 0x2c,
 ];
-const ALLOWED_TOKEN_FUNCTIONS: [&str; 69] = [
+const ALLOWED_TOKEN_FUNCTIONS: [&str; 72] = [
+    "authorize_clawback",
+    "cancel_clawback",
+    "clawback_authorization",
     "rekey",
     "rekey_verifier",
     "set_rekey_verifier",
@@ -115,7 +118,18 @@ const ALLOWED_VERIFIER_FUNCTIONS: [&str; 5] = [
     "verify_proof",
 ];
 
-const ALLOWED_AUDITOR_FUNCTIONS: [&str; 10] = [
+const ALLOWED_AUDITOR_FUNCTIONS: [&str; 21] = [
+    "ledger",
+    "set_ledger",
+    "claim_account_keys",
+    "point_in_use",
+    "compliance_registrar",
+    "set_compliance_registrar",
+    "add_compliance_key",
+    "rotate_compliance_key",
+    "revoke_compliance_key",
+    "compliance_key",
+    "compliance_record",
     "__constructor",
     "account_of",
     "add_account_key",
@@ -252,6 +266,7 @@ fn deploy(timelock_admin: Option<Address>) -> Deployment {
     );
     e.mock_all_auths();
     obiba_auditor::contract::ConfidentialAuditorContractClient::new(&e, &auditor).set_registrar(&registrar, &timelock);
+    obiba_auditor::contract::ConfidentialAuditorContractClient::new(&e, &auditor).set_ledger(&token, &timelock);
     ObibaConfidentialTokenClient::new(&e, &token).set_guardians(&fixture_guardians(&e), &timelock);
     ObibaConfidentialTokenClient::new(&e, &token).create_group(&FIXTURE_GROUP, &owner, &registrar);
     e.set_auths(&[]);
@@ -281,6 +296,7 @@ pub(crate) fn holds_per_auditor_counter(e: &Env, token: &Address) -> bool {
     })
 }
 
+static DUMMY_KEYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3_000_000);
 static AUDITOR_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1_000);
 
 pub(crate) fn multiple_of_g(e: &Env, n: u32) -> BytesN<64> {
@@ -301,8 +317,12 @@ pub(crate) fn multiple_of_g(e: &Env, n: u32) -> BytesN<64> {
     result.unwrap()
 }
 
+pub(crate) fn next_auditor_id() -> u32 {
+    AUDITOR_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn bind_auditor(e: &Env, token: &ObibaConfidentialTokenClient, account: &Address) -> u32 {
-    let id = AUDITOR_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = next_auditor_id();
     let registry = obiba_auditor::contract::ConfidentialAuditorContractClient::new(e, &token.auditor());
     registry.add_account_key(&id, &multiple_of_g(e, id), account, &registry.registrar().unwrap());
     id
@@ -764,8 +784,8 @@ fn dummy_register_data(e: &Env) -> Bytes {
     use soroban_sdk::xdr::ToXdr;
     stellar_confidential::RegisterData {
         payload: stellar_confidential::RegisterPayload {
-            y: BytesN::from_array(e, &[0u8; 64]),
-            pvk: BytesN::from_array(e, &[0u8; 64]),
+            y: multiple_of_g(e, DUMMY_KEYS.fetch_add(2, std::sync::atomic::Ordering::Relaxed)),
+            pvk: multiple_of_g(e, DUMMY_KEYS.fetch_add(2, std::sync::atomic::Ordering::Relaxed) + 1),
         },
         proof: Bytes::new(e),
     }
@@ -968,3 +988,6 @@ mod asset_tests;
 
 #[path = "rekey_test.rs"]
 mod rekey_tests;
+
+#[path = "seizure_test.rs"]
+mod seizure_tests;

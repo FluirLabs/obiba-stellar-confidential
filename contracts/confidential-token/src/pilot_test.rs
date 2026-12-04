@@ -217,7 +217,10 @@ fn paused_by_frozen_matrix_exercises_every_token_hook() {
                 .and_then(Result::ok),
             frozen.then_some(TokenError::PilotFrozen),
         );
-        assert!(matches!(d.token.try_merge(&first), Ok(Ok(()))));
+        assert_gate(
+            d.token.try_merge(&first).err().and_then(Result::ok),
+            frozen.then_some(TokenError::PilotFrozen),
+        );
         assert_gate(
             d.token
                 .try_revoke_spender(&first, &spender)
@@ -559,10 +562,10 @@ fn clawback_needs_the_timelock_a_frozen_account_and_an_export_destination() {
     let destination = Address::generate(&d.e);
     account(&d.e, &d.token.address, &holder, 1);
     let admin = d.timelock.address.clone();
-    let data = Bytes::new(&d.e);
+    let hash = BytesN::from_array(&d.e, &[9u8; 32]);
     assert_eq!(
         d.token
-            .try_clawback(&holder, &1, &Some(destination.clone()), &data, &outsider)
+            .try_authorize_clawback(&holder, &1, &destination, &0, &hash, &admin, &outsider)
             .err()
             .unwrap()
             .unwrap(),
@@ -579,7 +582,7 @@ fn clawback_needs_the_timelock_a_frozen_account_and_an_export_destination() {
     let not_frozen: Error = stellar_confidential::compliance::ComplianceError::AccountNotFrozen.into();
     assert_eq!(
         d.token
-            .try_clawback(&holder, &1, &Some(destination.clone()), &data, &admin)
+            .try_authorize_clawback(&holder, &1, &destination, &0, &hash, &admin, &admin)
             .err()
             .unwrap()
             .unwrap(),
@@ -597,20 +600,20 @@ fn clawback_needs_the_timelock_a_frozen_account_and_an_export_destination() {
     assert_eq!(d.token.pilot_policy().frozen, vec![&d.e, holder.clone()]);
     assert_eq!(
         d.token
-            .try_clawback(&holder, &1, &None, &data, &admin)
+            .try_authorize_clawback(&holder, &1, &d.token.address, &0, &hash, &admin, &admin)
             .err()
             .unwrap()
             .unwrap(),
-        TokenError::ClawbackNeedsDestination.into()
+        stellar_confidential::compliance::ComplianceError::InvalidClawbackDestination.into()
     );
     let reached_proof = d
         .token
-        .try_clawback(&holder, &1, &Some(destination), &data, &admin)
+        .try_authorize_clawback(&holder, &1, &destination, &0, &hash, &admin, &admin)
         .err();
     assert_ne!(reached_proof.and_then(Result::ok), Some(not_frozen));
-    assert_ne!(
+    assert_eq!(
         reached_proof.and_then(Result::ok),
-        Some(TokenError::ClawbackNeedsDestination.into())
+        Some(TokenError::ComplianceKeyNotBound.into())
     );
     d.token.unfreeze(&holder, &admin);
     assert_eq!(d.token.pilot_policy().frozen.len(), 0);

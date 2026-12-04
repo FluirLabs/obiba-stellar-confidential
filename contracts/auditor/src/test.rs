@@ -486,3 +486,130 @@ fn the_registrar_cannot_rotate_and_rotation_cannot_reuse_any_registered_point() 
     );
     assert_eq!(s.auditor.account_of(&2), Some(owner));
 }
+
+#[test]
+fn account_keys_are_claimed_only_by_the_ledger_and_share_one_namespace_with_auditor_keys() {
+    let s = setup();
+    s.e.mock_all_auths();
+    let ledger = Address::generate(&s.e);
+    let registrar = Address::generate(&s.e);
+    let owner = Address::generate(&s.e);
+    assert_eq!(
+        s.auditor.try_claim_account_keys(&point(&s, &G2), &point(&s, &G3)).err().unwrap().unwrap(),
+        AuditorContractError::NotLedger.into()
+    );
+    s.auditor.set_ledger(&ledger, &s.timelock.address);
+    s.auditor.set_registrar(&registrar, &s.timelock.address);
+    assert_eq!(
+        s.auditor.try_claim_account_keys(&point(&s, &G1), &point(&s, &G2)).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert!(!s.auditor.point_in_use(&point(&s, &G2)));
+    s.auditor.claim_account_keys(&point(&s, &G2), &point(&s, &G3));
+    assert!(s.auditor.point_in_use(&point(&s, &G2)) && s.auditor.point_in_use(&point(&s, &G3)));
+    assert_eq!(
+        s.auditor.try_add_account_key(&2, &point(&s, &G3), &owner, &registrar).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(s.auditor.account_of(&2), None);
+}
+
+#[test]
+fn compliance_keys_are_unique_against_every_claimed_point_on_add_and_rotate() {
+    let s = setup();
+    s.e.mock_all_auths();
+    let registrar = Address::generate(&s.e);
+    let compliance = Address::generate(&s.e);
+    let ledger = Address::generate(&s.e);
+    let (a, b) = (Address::generate(&s.e), Address::generate(&s.e));
+    s.auditor.set_registrar(&registrar, &s.timelock.address);
+    assert_eq!(
+        s.auditor.try_set_compliance_registrar(&registrar, &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::RoleConflict.into()
+    );
+    assert_eq!(
+        s.auditor.try_set_compliance_registrar(&compliance, &s.manager).err().unwrap().unwrap(),
+        AuditorContractError::NotGovernor.into()
+    );
+    s.auditor.set_compliance_registrar(&compliance, &s.timelock.address);
+    assert_eq!(
+        s.auditor.try_set_registrar(&compliance, &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::RoleConflict.into()
+    );
+    s.auditor.set_ledger(&ledger, &s.timelock.address);
+    s.auditor.add_account_key(&2, &point(&s, &G2), &a, &registrar);
+
+    assert_eq!(
+        s.auditor.try_add_compliance_key(&2, &point(&s, &G3), &a, &registrar).err().unwrap().unwrap(),
+        AuditorContractError::NotComplianceRegistrar.into()
+    );
+    assert_eq!(
+        s.auditor.try_add_compliance_key(&2, &point(&s, &G3), &b, &compliance).err().unwrap().unwrap(),
+        AuditorContractError::AccountMismatch.into()
+    );
+    for (label, taken) in [("system auditor key", G1), ("account auditor key", G2)] {
+        assert_eq!(
+            s.auditor.try_add_compliance_key(&2, &point(&s, &taken), &a, &compliance).err().unwrap().unwrap(),
+            AuditorContractError::PointInUse.into(),
+            "{label}"
+        );
+    }
+    assert_eq!(s.auditor.compliance_record(&2), None);
+    s.auditor.add_compliance_key(&2, &point(&s, &G3), &a, &compliance);
+    assert_eq!(s.auditor.compliance_key(&2), Some(point(&s, &G3)));
+    assert_eq!(
+        s.auditor.try_add_compliance_key(&2, &point(&s, &G3), &a, &compliance).err().unwrap().unwrap(),
+        AuditorContractError::ComplianceKeyExists.into()
+    );
+    assert_eq!(
+        s.auditor.try_rotate_key(&2, &point(&s, &G3), &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(
+        s.auditor.try_claim_account_keys(&point(&s, &G3), &point(&s, &G2)).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(
+        s.auditor.try_rotate_compliance_key(&2, &point(&s, &G1), &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(s.auditor.compliance_key(&2), Some(point(&s, &G3)));
+}
+
+#[test]
+fn a_revoked_compliance_key_can_be_replaced_only_by_the_governor_and_is_never_reusable() {
+    let s = setup();
+    s.e.mock_all_auths();
+    let registrar = Address::generate(&s.e);
+    let compliance = Address::generate(&s.e);
+    let a = Address::generate(&s.e);
+    let outsider = Address::generate(&s.e);
+    s.auditor.set_registrar(&registrar, &s.timelock.address);
+    s.auditor.set_compliance_registrar(&compliance, &s.timelock.address);
+    s.auditor.add_account_key(&2, &point(&s, &G2), &a, &registrar);
+    s.auditor.add_compliance_key(&2, &point(&s, &G3), &a, &compliance);
+    assert_eq!(
+        s.auditor.try_revoke_compliance_key(&2, &outsider).err().unwrap().unwrap(),
+        AuditorContractError::NotComplianceRegistrar.into()
+    );
+    s.auditor.revoke_compliance_key(&2, &compliance);
+    assert_eq!(s.auditor.compliance_key(&2), None);
+    assert_eq!(s.auditor.compliance_record(&2).unwrap().version, 1);
+    assert_eq!(
+        s.auditor.try_revoke_compliance_key(&2, &compliance).err().unwrap().unwrap(),
+        AuditorContractError::NoComplianceKey.into()
+    );
+    assert_eq!(
+        s.auditor.try_add_compliance_key(&2, &point(&s, &G1), &a, &compliance).err().unwrap().unwrap(),
+        AuditorContractError::ComplianceKeyExists.into()
+    );
+    assert_eq!(
+        s.auditor.try_rotate_compliance_key(&2, &point(&s, &G3), &s.timelock.address).err().unwrap().unwrap(),
+        AuditorContractError::PointInUse.into()
+    );
+    assert_eq!(
+        s.auditor.try_rotate_compliance_key(&2, &point(&s, &G3), &compliance).err().unwrap().unwrap(),
+        AuditorContractError::NotGovernor.into()
+    );
+    assert_eq!(s.auditor.account_of(&2), Some(a));
+}

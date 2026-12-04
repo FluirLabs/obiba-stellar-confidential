@@ -8,10 +8,8 @@ use crate::{
 };
 use soroban_sdk::{
     testutils::{Address as _, AuthorizedFunction},
-    xdr::ToXdr,
-    Address, Bytes, Error, IntoVal, InvokeError, Symbol,
+    Address, Error, IntoVal, InvokeError, Symbol,
 };
-use stellar_confidential::compliance::ClawbackData;
 
 fn code<T, C>(r: Result<Result<T, C>, Result<Error, InvokeError>>) -> Option<u32> {
     match r {
@@ -201,17 +199,18 @@ fn a_failed_payout_rolls_back_every_counter() {
 #[test]
 fn paid_clawbacks_debit_the_group_and_count_as_outflow() {
     let s = sim(3, true);
-    let worker = s.user(2);
+    let worker = s.bound_user_in(2);
     let destination = Address::generate(&s.e);
     s.mint.mint(&worker, &300);
     s.token.deposit(&worker, &worker, &300);
     s.token.freeze(&worker, &s.timelock);
-    let data = ClawbackData { proof: Bytes::new(&s.e) }.to_xdr(&s.e);
-    s.token.clawback(&worker, &120, &Some(destination.clone()), &data, &s.timelock);
+    s.comply(&worker);
+    s.claw(&worker, 120, &destination);
     assert_eq!(s.token.group_record(&2).net, 180);
     assert_eq!(s.token.outflow_used(&OutflowScope::Group, &2), 120);
+    s.authorize_claw(&worker, 181, &destination);
     assert_eq!(
-        code(s.token.try_clawback(&worker, &181, &Some(destination), &data, &s.timelock)),
+        code(s.token.try_clawback(&worker, &s.claw_data())),
         err(TokenError::GroupBackingInsufficient)
     );
     assert_invariant(&s, &[1, 2, 3]);

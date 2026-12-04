@@ -20,6 +20,10 @@ def account(account_id, signers, thresholds="00020202"):
     return {"account_id": account_id, "thresholds": thresholds, "signers": [{"key": k, "weight": 1} for k in signers]}
 
 
+KEY_REGISTRAR = "GKEYREGISTRAR"
+COMPLIANCE = "GCOMPLIANCEREGISTRAR"
+
+
 class FakeChain:
     def __init__(self, wasm_dir):
         self.code = {c: hashlib.sha256((wasm_dir / f"{w}.wasm").read_bytes()).hexdigest() for c, w in
@@ -28,6 +32,7 @@ class FakeChain:
             (TOKEN, "upgrader"): TIMELOCK, (TOKEN, "verifier"): VERIFIER, (TOKEN, "auditor"): AUDITOR,
             (TOKEN, "underlying_asset"): ASSET, (TOKEN, "registrar"): REGISTRAR, (TIMELOCK, "get_admin"): TIMELOCK, (TIMELOCK, "get_min_delay"): 120960,
             (AUDITOR, "governor"): TIMELOCK, (AUDITOR, "get_key"): POINT,
+            (AUDITOR, "ledger"): TOKEN, (AUDITOR, "registrar"): KEY_REGISTRAR, (AUDITOR, "compliance_registrar"): COMPLIANCE,
             (AUDITOR, "key_history"): [{"point": POINT, "from_ledger": 1}],
         }
         self.roles = {"proposer": [MANAGER], "canceller": [CANCELLER], "executor": [EXECUTOR]}
@@ -91,6 +96,22 @@ class VerifyDeploymentTests(unittest.TestCase):
         self.assertIn("policy: cap not built", notes)
         self.assertIn("policy: pause not built", notes)
         self.assertIn("policy: allow_list not built", notes)
+
+    def test_compliance_registry_configuration_is_required(self):
+        for view, value, message in [
+            ("ledger", None, "auditor: ledger is not the token"),
+            ("ledger", "CSOMETHINGELSE", "auditor: ledger is not the token"),
+            ("registrar", None, "auditor: key registrar is not set"),
+            ("compliance_registrar", None, "auditor: compliance registrar is not set"),
+            ("compliance_registrar", KEY_REGISTRAR, "auditor: compliance registrar shares an address with another role"),
+            ("compliance_registrar", TIMELOCK, "auditor: compliance registrar shares an address with another role"),
+            ("compliance_registrar", REGISTRAR, "auditor: compliance registrar shares an address with another role"),
+        ]:
+            original = self.chain.views[(AUDITOR, view)]
+            self.chain.views[(AUDITOR, view)] = value
+            self.assert_finding(message)
+            self.chain.views[(AUDITOR, view)] = original
+        self.assertEqual(self.findings()[0], [])
 
     def test_canceller_must_be_its_own_role_holder(self):
         self.chain.roles["canceller"] = [MANAGER]

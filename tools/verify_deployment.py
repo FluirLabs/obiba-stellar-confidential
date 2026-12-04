@@ -137,7 +137,8 @@ PILOT_EXPORTS = {"pilot_policy", "set_guardians", "raise_pool_cap", "lower_pool_
                  "pause", "unpause", "freeze", "unfreeze", "set_admitted", "clawback",
                  "clawback_nonce", "retire_legacy_pilot_state", "asset_status", "set_asset_status",
                  "batch_verifier", "set_batch_verifier", "confidential_transfer_batch", "rekey", "rekey_verifier",
-                 "set_rekey_verifier", "key_epoch"}
+                 "set_rekey_verifier", "key_epoch", "authorize_clawback", "cancel_clawback",
+                 "clawback_authorization"}
 REMOVED_EXPORTS = {"business_deposits", "set_business_cap", "lower_business_cap"}
 HALT_EXPORTS = {"emergency_halt", "lift_halt", "extend_halt", "timelock_halt", "settle_halt", "halt_status", "set_halt_config"}
 HALT_FIELDS = ("window", "min_hold", "budget")
@@ -408,6 +409,15 @@ def verify(manifest, chain, wasm_dir):
     check(key == expect["auditor_point"], "auditor: current key differs from the manifest")
     history = read("auditor", auditor, "key_history", "--auditor_id", str(expect["auditor_id"]))
     check(bool(history) and history[-1]["point"] == key, "auditor: key history does not end with the current key")
+    check(read("auditor", auditor, "ledger") == token, "auditor: ledger is not the token, so account keys are not claimed")
+    key_registrar = read("auditor", auditor, "registrar")
+    compliance_registrar = read("auditor", auditor, "compliance_registrar")
+    check(bool(key_registrar), "auditor: key registrar is not set")
+    check(bool(compliance_registrar), "auditor: compliance registrar is not set")
+    check(
+        not compliance_registrar or compliance_registrar not in {key_registrar, timelock, read("token", token, "registrar")},
+        "auditor: compliance registrar shares an address with another role",
+    )
 
     for circuit, circuit_type in CIRCUITS.items():
         live = read("verifier", verifier, "get_verification_key", "--circuit_type", str(circuit_type))

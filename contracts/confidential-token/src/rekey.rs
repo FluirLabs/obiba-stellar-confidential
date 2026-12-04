@@ -9,7 +9,7 @@ use stellar_confidential::{
 use stellar_contract_utils::crypto::grumpkin::Grumpkin;
 
 use crate::batch::BatchVerifierClient;
-use crate::contract::TokenError;
+use crate::contract::{AuditorRegistryClient, TokenError};
 
 const DELTA_ADDR: u32 = 1;
 const MAX_DELEGATES: u32 = 16;
@@ -98,6 +98,14 @@ pub fn note_delegate(e: &Env, account: &Address, spender: &Address) {
     }
 }
 
+pub fn has_live_delegation(e: &Env, account: &Address) -> bool {
+    let key = RekeyKey::RekeyDelegates(account.clone());
+    let delegates: Vec<Address> = e.storage().persistent().get(&key).unwrap_or_else(|| Vec::new(e));
+    delegates
+        .iter()
+        .any(|spender| confidential::delegation_exists(e, account, &spender))
+}
+
 fn require_no_delegation(e: &Env, account: &Address) {
     let key = RekeyKey::RekeyDelegates(account.clone());
     let delegates: Vec<Address> = e.storage().persistent().get(&key).unwrap_or_else(|| Vec::new(e));
@@ -115,7 +123,7 @@ fn word(value: u32) -> [u8; 32] {
     out
 }
 
-fn account_field(e: &Env, account: &Address) -> BytesN<32> {
+pub(crate) fn account_field(e: &Env, account: &Address) -> BytesN<32> {
     let mut strkey = [0u8; 56];
     account.to_string().copy_into_slice(&mut strkey);
     let limb = |le: &[u8]| {
@@ -173,6 +181,7 @@ pub fn apply(e: &Env, account: &Address, data: &Bytes) {
     if !BatchVerifierClient::new(e, &verifier).verify_proof(&pi, &proof) {
         panic_with_error!(e, ConfidentialTokenError::InvalidProof);
     }
+    AuditorRegistryClient::new(e, &confidential::get_auditor(e)).claim_account_keys(&payload.y_new, &payload.pvk_new);
 
     record.spending_public_key = payload.y_new;
     record.viewing_public_key = payload.pvk_new;

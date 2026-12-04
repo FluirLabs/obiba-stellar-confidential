@@ -12,6 +12,7 @@ use stellar_contract_utils::upgradeable::{self as upgradeable, Upgradeable};
 use crate::asset::{self, AssetOp, AssetStatus};
 use crate::batch;
 use crate::rekey;
+use crate::seizure;
 use crate::groups::{self, ExitReservation, GroupRecord, Membership, OutflowLimits, OutflowScope, PoolAccounting};
 use crate::halt::{self, HaltConfig, HaltStatus};
 use crate::pilot::{self, CapChanged, DepositReceipt, DepositRejected, GuardiansChanged, Paused, PilotPolicy, Unpaused};
@@ -73,11 +74,20 @@ pub enum TokenError {
     RekeyVerifierUnset = 3470,
     DelegationLive = 3471,
     TooManyDelegations = 3472,
+    ComplianceKeyNotBound = 3474,
+    ComplianceKeyIsViewingKey = 3475,
+    ClawbackNotAuthorized = 3476,
+    ClawbackAuthorizationExpired = 3477,
+    ClawbackProofMismatch = 3478,
+    ClawbackAuthorizationExists = 3479,
+    InvalidClawbackAuthorization = 3480,
 }
 
 #[contractclient(name = "AuditorRegistryClient")]
 pub trait AuditorRegistry {
     fn account_of(e: Env, auditor_id: u32) -> Option<Address>;
+    fn compliance_key(e: Env, auditor_id: u32) -> Option<BytesN<64>>;
+    fn claim_account_keys(e: Env, spending: BytesN<64>, viewing: BytesN<64>);
 }
 
 #[contracttype]
@@ -531,22 +541,51 @@ impl ObibaConfidentialToken {
         }
     }
 
-    pub fn clawback(
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_clawback(
         e: &Env,
         account: Address,
         amount: i128,
-        destination: Option<Address>,
-        data: Bytes,
+        destination: Address,
+        nonce: u32,
+        proof_hash: BytesN<32>,
+        submitter: Address,
         operator: Address,
     ) {
         require_upgrader(e, &operator);
         require_pilot_frozen(e, &account);
-        if destination.is_none() {
-            panic_with_error!(e, TokenError::ClawbackNeedsDestination);
-        }
+        seizure::authorize(
+            e,
+            &account,
+            seizure::ClawbackAuthorization {
+                amount,
+                destination,
+                nonce,
+                proof_hash,
+                submitter,
+                expiry_ledger: 0,
+            },
+        );
+    }
+
+    pub fn clawback(e: &Env, account: Address, data: Bytes) {
         let decoded: ClawbackData = confidential::decode_data(e, &data);
-        groups::pay_out(e, &account, amount);
-        compliance::clawback(e, &account, amount, &destination, &decoded.proof);
+        let held = seizure::take(e, &account, &decoded.proof);
+        require_pilot_frozen(e, &account);
+        groups::pay_out(e, &account, held.amount);
+        seizure::clawback(e, &account, &held, &decoded.proof);
+    }
+
+    pub fn cancel_clawback(e: &Env, account: Address, caller: Address) {
+        if caller != Self::upgrader(e) && !pilot::policy(e).guardians.contains(&caller) {
+            panic_with_error!(e, TokenError::InvalidGuardians);
+        }
+        caller.require_auth();
+        seizure::cancel(e, &account);
+    }
+
+    pub fn clawback_authorization(e: &Env, account: Address) -> Option<seizure::ClawbackAuthorization> {
+        seizure::authorization(e, &account)
     }
 
     pub fn force_revoke_spender(e: &Env, account: Address, spender: Address, operator: Address) {
@@ -586,13 +625,20 @@ fn require_registrar(e: &Env, registrar: &Address) {
 pub struct ObibaHooks;
 
 impl Hooks for ObibaHooks {
-    fn on_register(e: &Env, account: &Address, auditor_id: u32, _payload: &RegisterPayload) {
+    fn on_register(e: &Env, account: &Address, auditor_id: u32, payload: &RegisterPayload) {
         halt::require_not_halted(e);
         asset::require(e, AssetOp::Register);
         let group_id = groups::consume_membership(e, account, auditor_id);
         pilot::require_active(e, &[account]);
         groups::require_ready(e);
         groups::assign(e, account, group_id);
+        AuditorRegistryClient::new(e, &confidential::get_auditor(e)).claim_account_keys(&payload.y, &payload.pvk);
+    }
+
+    fn on_merge(e: &Env, account: &Address) {
+        if pilot::policy(e).frozen.contains(account) {
+            panic_with_error!(e, TokenError::PilotFrozen);
+        }
     }
 
     fn on_deposit(e: &Env, from: &Address, to: &Address, amount: i128) {

@@ -77,7 +77,7 @@ fn every_function_under_normal_paused_halted_and_both_with_and_without_freeze() 
                     ),
                     ("withdraw", code(s.token.try_withdraw(&first, &second, &1, &withdraw_data(e))), gated(false)),
                     ("withdraw_to_frozen", code(s.token.try_withdraw(&second, &first, &0, &withdraw_data(e))), gated(false)),
-                    ("merge", code(s.token.try_merge(&first)), None),
+                    ("merge", code(s.token.try_merge(&first)), frozen.then_some(FROZEN)),
                 ];
                 for (name, got, want) in checks {
                     assert_eq!(got, want, "{name} paused={paused} halted={halted} frozen={frozen}");

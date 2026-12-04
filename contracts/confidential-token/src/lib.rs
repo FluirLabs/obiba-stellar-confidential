@@ -7,6 +7,7 @@ mod groups;
 mod halt;
 mod pilot;
 mod rekey;
+mod seizure;
 
 #[cfg(test)]
 mod test;
@@ -27,6 +28,7 @@ pub use pilot::{
 pub use asset::AssetStatus;
 pub use batch::{BatchData, BatchLine, BatchPayload};
 pub use rekey::{RekeyData, RekeyPayload};
+pub use seizure::{ClawbackAuthorization, CLAWBACK_WINDOW};
 pub use contract::{
     ObibaConfidentialToken, ObibaConfidentialTokenClient, RegistrationAllowed, TokenError,
 };

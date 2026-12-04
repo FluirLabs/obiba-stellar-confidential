@@ -5,10 +5,8 @@ use super::support::sim;
 use crate::{TokenError, HALT_PERIOD, MAX_HALT_BUDGET, MIN_HALT_HOLD, MIN_HALT_WINDOW};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
-    xdr::ToXdr,
-    Address, Bytes, Env,
+    Address, Env,
 };
-use stellar_confidential::compliance::ClawbackData;
 
 const DAY: u32 = 17_280;
 
@@ -60,16 +58,16 @@ fn a_registration_allowance_lives_thirty_days_and_is_refreshed_only_after_one_da
 #[test]
 fn the_clawback_nonce_advances_with_each_clawback() {
     let s = sim(3, true);
-    let user = s.user(1);
+    let user = s.bound_user_in(1);
     let destination = Address::generate(&s.e);
     s.mint.mint(&user, &100);
     s.token.deposit(&user, &user, &100);
     s.token.freeze(&user, &s.timelock);
-    let data = ClawbackData { proof: Bytes::new(&s.e) }.to_xdr(&s.e);
+    s.comply(&user);
     assert_eq!(s.token.clawback_nonce(&user), 0);
-    s.token.clawback(&user, &10, &Some(destination.clone()), &data, &s.timelock);
+    s.claw(&user, 10, &destination);
     assert_eq!(s.token.clawback_nonce(&user), 1);
-    s.token.clawback(&user, &10, &Some(destination), &data, &s.timelock);
+    s.claw(&user, 10, &destination);
     assert_eq!(s.token.clawback_nonce(&user), 2);
 }
 

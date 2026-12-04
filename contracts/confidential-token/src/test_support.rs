@@ -28,6 +28,8 @@ impl AcceptAllVerifier {
     }
 }
 
+static COMPLIANCE_KEYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2_000_000);
+
 pub(crate) struct Sim {
     pub e: Env,
     pub token: ObibaConfidentialTokenClient<'static>,
@@ -39,6 +41,7 @@ pub(crate) struct Sim {
     pub registrar: Address,
     pub owner: Address,
     pub guardians: Vec<Address>,
+    pub compliance_registrar: Address,
 }
 
 pub(crate) fn sim(guardian_count: u32, accept_all: bool) -> Sim {
@@ -116,6 +119,9 @@ pub(crate) fn sim(guardian_count: u32, accept_all: bool) -> Sim {
         auditors.register_key(&id, &super::multiple_of_g(&e, id), &timelock);
     }
     auditors.set_registrar(&registrar, &timelock);
+    auditors.set_ledger(&token, &timelock);
+    let compliance_registrar = Address::generate(&e);
+    auditors.set_compliance_registrar(&compliance_registrar, &timelock);
     for id in 1..=3u32 {
         client.create_group(&id, &owner, &registrar);
     }
@@ -130,6 +136,7 @@ pub(crate) fn sim(guardian_count: u32, accept_all: bool) -> Sim {
         registrar,
         owner,
         guardians,
+        compliance_registrar,
     }
 }
 
@@ -170,6 +177,63 @@ impl Sim {
             &self.owner,
         );
         auditor_id
+    }
+
+    pub fn registry(&self) -> obiba_auditor::contract::ConfidentialAuditorContractClient<'static> {
+        obiba_auditor::contract::ConfidentialAuditorContractClient::new(&self.e, &self.token.auditor())
+    }
+
+    pub fn bound_user_in(&self, group_id: u32) -> Address {
+        let address = Address::generate(&self.e);
+        let id = super::next_auditor_id();
+        self.registry().add_account_key(&id, &super::multiple_of_g(&self.e, id), &address, &self.registrar);
+        self.e.as_contract(&self.token.address, || {
+            let point = BytesN::from_array(&self.e, &[0; 64]);
+            self.e.storage().persistent().set(
+                &ConfidentialTokenStorageKey::Account(address.clone()),
+                &ConfidentialAccount {
+                    spending_public_key: point.clone(),
+                    viewing_public_key: point.clone(),
+                    spendable_commitment: point.clone(),
+                    receiving_commitment: point,
+                    auditor_id: id,
+                },
+            );
+        });
+        super::enroll(&self.e, &self.token.address, &address, group_id);
+        self.token.set_admitted(&address, &true, &self.registrar);
+        address
+    }
+
+    pub fn comply(&self, account: &Address) -> BytesN<64> {
+        let id = self.token.confidential_balance(account).auditor_id;
+        let n = COMPLIANCE_KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let point = super::multiple_of_g(&self.e, n);
+        self.registry().add_compliance_key(&id, &point, account, &self.compliance_registrar);
+        point
+    }
+
+    pub fn authorize_claw(&self, account: &Address, amount: i128, destination: &Address) {
+        let proof = soroban_sdk::Bytes::new(&self.e);
+        self.token.authorize_clawback(
+            account,
+            &amount,
+            destination,
+            &self.token.clawback_nonce(account),
+            &self.e.crypto().sha256(&proof).to_bytes(),
+            &self.timelock,
+            &self.timelock,
+        );
+    }
+
+    pub fn claw_data(&self) -> soroban_sdk::Bytes {
+        use soroban_sdk::xdr::ToXdr;
+        stellar_confidential::compliance::ClawbackData { proof: soroban_sdk::Bytes::new(&self.e) }.to_xdr(&self.e)
+    }
+
+    pub fn claw(&self, account: &Address, amount: i128, destination: &Address) {
+        self.authorize_claw(account, amount, destination);
+        self.token.clawback(account, &self.claw_data());
     }
 
     pub fn guardian(&self, i: u32) -> Address {

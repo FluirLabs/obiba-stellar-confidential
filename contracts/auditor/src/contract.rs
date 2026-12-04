@@ -14,6 +14,12 @@ pub enum AuditorContractError {
     NoKeyHistory = 3431,
     NotRegistrar = 3432,
     PointInUse = 3433,
+    NotLedger = 3434,
+    NotComplianceRegistrar = 3435,
+    RoleConflict = 3436,
+    ComplianceKeyExists = 3437,
+    NoComplianceKey = 3438,
+    AccountMismatch = 3439,
 }
 
 #[contracttype]
@@ -30,6 +36,37 @@ enum AuditorContractKey {
     Registrar,
     Owner(u32),
     Point(BytesN<64>),
+    Ledger,
+    ComplianceRegistrar,
+    Compliance(u32),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComplianceRecord {
+    pub point: Option<BytesN<64>>,
+    pub version: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComplianceKeyChanged {
+    #[topic]
+    pub auditor_id: u32,
+    pub version: u32,
+    pub point: Option<BytesN<64>>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LedgerSet {
+    pub ledger: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComplianceRegistrarChanged {
+    pub registrar: Address,
 }
 
 #[contractevent]
@@ -76,6 +113,9 @@ impl ConfidentialAuditorContract {
 
     pub fn set_registrar(e: &Env, registrar: Address, operator: Address) {
         require_governor(e, &operator);
+        if Self::compliance_registrar(e) == Some(registrar.clone()) {
+            panic_with_error!(e, AuditorContractError::RoleConflict);
+        }
         e.storage()
             .instance()
             .set(&AuditorContractKey::Registrar, &registrar);
@@ -107,6 +147,88 @@ impl ConfidentialAuditorContract {
                 .extend_ttl(&key, AUDITOR_KEY_TTL_THRESHOLD, AUDITOR_KEY_EXTEND_AMOUNT);
         }
         owner
+    }
+
+    pub fn ledger(e: &Env) -> Option<Address> {
+        e.storage().instance().get(&AuditorContractKey::Ledger)
+    }
+
+    pub fn set_ledger(e: &Env, ledger: Address, operator: Address) {
+        require_governor(e, &operator);
+        e.storage().instance().set(&AuditorContractKey::Ledger, &ledger);
+        LedgerSet { ledger }.publish(e);
+    }
+
+    pub fn claim_account_keys(e: &Env, spending: BytesN<64>, viewing: BytesN<64>) {
+        let Some(ledger) = Self::ledger(e) else {
+            panic_with_error!(e, AuditorContractError::NotLedger);
+        };
+        ledger.require_auth();
+        claim_point(e, &spending);
+        claim_point(e, &viewing);
+    }
+
+    pub fn point_in_use(e: &Env, point: BytesN<64>) -> bool {
+        e.storage().persistent().has(&AuditorContractKey::Point(point))
+    }
+
+    pub fn compliance_registrar(e: &Env) -> Option<Address> {
+        e.storage().instance().get(&AuditorContractKey::ComplianceRegistrar)
+    }
+
+    pub fn set_compliance_registrar(e: &Env, registrar: Address, operator: Address) {
+        require_governor(e, &operator);
+        if Self::registrar(e) == Some(registrar.clone()) {
+            panic_with_error!(e, AuditorContractError::RoleConflict);
+        }
+        e.storage()
+            .instance()
+            .set(&AuditorContractKey::ComplianceRegistrar, &registrar);
+        ComplianceRegistrarChanged { registrar }.publish(e);
+    }
+
+    pub fn add_compliance_key(e: &Env, auditor_id: u32, point: BytesN<64>, account: Address, registrar: Address) {
+        if Self::compliance_registrar(e) != Some(registrar.clone()) {
+            panic_with_error!(e, AuditorContractError::NotComplianceRegistrar);
+        }
+        registrar.require_auth();
+        if Self::account_of(e, auditor_id) != Some(account) {
+            panic_with_error!(e, AuditorContractError::AccountMismatch);
+        }
+        if compliance_record(e, auditor_id).is_some() {
+            panic_with_error!(e, AuditorContractError::ComplianceKeyExists);
+        }
+        set_compliance(e, auditor_id, Some(point), 0);
+    }
+
+    pub fn rotate_compliance_key(e: &Env, auditor_id: u32, point: BytesN<64>, operator: Address) {
+        require_governor(e, &operator);
+        let Some(record) = compliance_record(e, auditor_id) else {
+            panic_with_error!(e, AuditorContractError::NoComplianceKey);
+        };
+        set_compliance(e, auditor_id, Some(point), record.version + 1);
+    }
+
+    pub fn revoke_compliance_key(e: &Env, auditor_id: u32, caller: Address) {
+        if caller != Self::governor(e) && Self::compliance_registrar(e) != Some(caller.clone()) {
+            panic_with_error!(e, AuditorContractError::NotComplianceRegistrar);
+        }
+        caller.require_auth();
+        let Some(record) = compliance_record(e, auditor_id) else {
+            panic_with_error!(e, AuditorContractError::NoComplianceKey);
+        };
+        if record.point.is_none() {
+            panic_with_error!(e, AuditorContractError::NoComplianceKey);
+        }
+        set_compliance(e, auditor_id, None, record.version + 1);
+    }
+
+    pub fn compliance_key(e: &Env, auditor_id: u32) -> Option<BytesN<64>> {
+        compliance_record(e, auditor_id).and_then(|record| record.point)
+    }
+
+    pub fn compliance_record(e: &Env, auditor_id: u32) -> Option<ComplianceRecord> {
+        compliance_record(e, auditor_id)
     }
 
     pub fn governor(e: &Env) -> Address {
@@ -154,6 +276,41 @@ fn require_governor(e: &Env, operator: &Address) {
         panic_with_error!(e, AuditorContractError::NotGovernor);
     }
     operator.require_auth();
+}
+
+fn compliance_record(e: &Env, auditor_id: u32) -> Option<ComplianceRecord> {
+    let key = AuditorContractKey::Compliance(auditor_id);
+    let record: Option<ComplianceRecord> = e.storage().persistent().get(&key);
+    if record.is_some() {
+        e.storage()
+            .persistent()
+            .extend_ttl(&key, AUDITOR_KEY_TTL_THRESHOLD, AUDITOR_KEY_EXTEND_AMOUNT);
+    }
+    record
+}
+
+fn set_compliance(e: &Env, auditor_id: u32, point: Option<BytesN<64>>, version: u32) {
+    if let Some(p) = &point {
+        auditor::validate_point(e, p);
+        claim_point(e, p);
+    }
+    let key = AuditorContractKey::Compliance(auditor_id);
+    e.storage().persistent().set(
+        &key,
+        &ComplianceRecord {
+            point: point.clone(),
+            version,
+        },
+    );
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, AUDITOR_KEY_TTL_THRESHOLD, AUDITOR_KEY_EXTEND_AMOUNT);
+    ComplianceKeyChanged {
+        auditor_id,
+        version,
+        point,
+    }
+    .publish(e);
 }
 
 fn claim_point(e: &Env, point: &BytesN<64>) {
