@@ -5,7 +5,7 @@ use std::process::Command;
 
 use common::*;
 use ed25519_dalek::{Signer, SigningKey};
-use obiba_personal_account::contract::{AccountState, Approval, PersonalAccountClient, MIN_RECOVERY_DELAY};
+use obiba_personal_account::contract::{AccountState, Approval, Device, PersonalAccountClient, MIN_RECOVERY_DELAY};
 use obiba_confidential_token::{RekeyData, RekeyPayload};
 use serde_json::Value;
 use soroban_sdk::{
@@ -115,10 +115,7 @@ fn authorize(w: &World, p: &Personal, signers: &[&SigningKey], contract: &Addres
         .to_array();
     let mut approvals = SorobanVec::new(&w.e);
     for k in signers {
-        approvals.push_back(Approval {
-            public_key: public(w, k),
-            signature: BytesN::from_array(&w.e, &k.sign(&payload).to_bytes()),
-        });
+        approvals.push_back(Approval::Ed25519(public(w, k), BytesN::from_array(&w.e, &k.sign(&payload).to_bytes())));
     }
     let signature: Val = approvals.into_val(&w.e);
     w.e.set_auths(&[SorobanAuthorizationEntry {
@@ -309,7 +306,7 @@ fn own(w: &World, p: &Personal, signers: &[&SigningKey], name: &str, args: Sorob
 fn recover(w: &World, p: &Personal, lock_factor: &SigningKey, quorum: &[&SigningKey], device: &SigningKey) {
     own(w, p, &[lock_factor], "self_lock", vec![&w.e]);
     assert_eq!(p.client.state(), AccountState::Locked);
-    let signers: SorobanVec<BytesN<32>> = vec![&w.e, public(w, device)];
+    let signers: SorobanVec<Device> = vec![&w.e, Device::Ed25519(public(w, device))];
     own(w, p, quorum, "begin_recovery", vec![&w.e, signers.into_val(&w.e)]);
     w.e.ledger().with_mut(|l| l.sequence_number += MIN_RECOVERY_DELAY);
     p.client.finish_recovery();
@@ -337,10 +334,11 @@ fn same_address_rekey_and_recovery_with_real_proofs_and_real_auth() {
     let account = w.e.register(
         wasm("obiba_personal_account").as_slice(),
         (
-            vec![&w.e, public(&w, &d1)],
+            vec![&w.e, Device::Ed25519(public(&w, &d1))],
             vec![&w.e, public(&w, &f1), public(&w, &f2), public(&w, &f3)],
             2u32,
             MIN_RECOVERY_DELAY,
+            BytesN::from_array(&w.e, &[42u8; 32]),
         ),
     );
     let p = Personal { client: PersonalAccountClient::new(&w.e, &account), nonce: Cell::new(0) };
