@@ -209,16 +209,16 @@ fn a_funded_token_with_delegations_upgrades_and_reopens_only_after_reconciled_gr
     let owner_a = Address::generate(&e);
     let owner_b = Address::generate(&e);
     token.create_group(&GROUP_A, &owner_a, &registrar);
-    token.create_group(&GROUP_B, &owner_b, &registrar);
-    for (account, group) in [(&a1, GROUP_A), (&a2, GROUP_A), (&b1, GROUP_B)] {
-        token.migrate_member(account, &group, &timelock);
+    assert_eq!(code(token.try_create_group(&GROUP_B, &owner_b, &registrar)), Some(TokenError::OneGroupPerAsset as u32));
+    for account in [&a1, &a2, &b1] {
+        token.migrate_member(account, &GROUP_A, &timelock);
     }
-    assert_eq!(code(token.try_migrate_member(&a1, &GROUP_B, &timelock)), Some(TokenError::GroupAlreadyAssigned as u32));
+    assert_eq!(code(token.try_migrate_member(&a1, &GROUP_B, &timelock)), Some(TokenError::UnknownGroup as u32));
+    assert_eq!(code(token.try_migrate_member(&a1, &GROUP_A, &timelock)), Some(TokenError::GroupAlreadyAssigned as u32));
     assert_eq!(code(token.try_migrate_member(&a1, &GROUP_A, &registrar)), Some(TokenError::NotUpgrader as u32));
-    token.set_opening_net(&GROUP_A, &151, &timelock);
-    token.set_opening_net(&GROUP_B, &70, &timelock);
+    token.set_opening_net(&GROUP_A, &221, &timelock);
     assert_eq!(code(token.try_open_groups(&timelock)), Some(TokenError::ReconciliationFailed as u32));
-    token.set_opening_net(&GROUP_A, &150, &timelock);
+    token.set_opening_net(&GROUP_A, &220, &timelock);
     assert_eq!(code(token.try_withdraw(&a1, &a1, &1, &withdraw_data(&e))), Some(TokenError::MigrationPending as u32));
     token.raise_outflow_limit(&OutflowScope::Pool, &DEFAULT_POOL_DAILY_OUTFLOW, &timelock);
     token.raise_outflow_limit(&OutflowScope::Group, &DEFAULT_GROUP_DAILY_OUTFLOW, &timelock);
@@ -227,15 +227,15 @@ fn a_funded_token_with_delegations_upgrades_and_reopens_only_after_reconciled_gr
     let a = token.pool_accounting();
     assert_eq!((a.reserve, a.credited, a.surplus, a.ready), (220, 220, 0, true));
 
-    assert_eq!(code(token.try_confidential_transfer_from(&b1, &a1, &b1, &spend_data(&e))), Some(TokenError::CrossGroup as u32));
+    assert_eq!(code(token.try_confidential_transfer_from(&b1, &a1, &b1, &spend_data(&e))), None);
     assert_eq!(code(token.try_confidential_transfer_from(&a2, &a1, &a2, &spend_data(&e))), None);
     assert_eq!(code(token.try_revoke_spender(&a1, &b1)), None);
     let exit = Address::generate(&e);
     token.withdraw(&a1, &exit, &100, &withdraw_data(&e));
-    assert_eq!(code(token.try_withdraw(&b1, &exit, &71, &withdraw_data(&e))), Some(TokenError::GroupBackingInsufficient as u32));
     token.withdraw(&b1, &exit, &70, &withdraw_data(&e));
+    assert_eq!(code(token.try_withdraw(&b1, &exit, &51, &withdraw_data(&e))), Some(TokenError::GroupBackingInsufficient as u32));
     assert_eq!(token.group_record(&GROUP_A).net, 50);
-    assert_eq!(token.group_record(&GROUP_B).net, 0);
+    assert_eq!(code(token.try_group_record(&GROUP_B)), Some(TokenError::UnknownGroup as u32));
     let a = token.pool_accounting();
     assert_eq!((a.reserve, a.credited, a.surplus), (50, 50, 0));
     assert_eq!(token.upgrader(), timelock);

@@ -89,7 +89,7 @@ fn existing_member(f: &Fixture, auditor_id: u32) -> Address {
         auditor_id,
     };
     let owner = Address::generate(e);
-    let _ = f.token.try_create_group(&auditor_id, &owner, &f.registrar);
+    let _ = f.token.try_create_group(&1, &owner, &f.registrar);
     e.as_contract(&f.token.address, || {
         e.storage().persistent().set(
             &ConfidentialTokenStorageKey::Account(address.clone()),
@@ -100,14 +100,14 @@ fn existing_member(f: &Fixture, auditor_id: u32) -> Address {
             soroban_sdk::Symbol::new(e, "GroupMember").into_val(e),
             address.clone().into_val(e),
         ];
-        e.storage().persistent().set(&member, &auditor_id);
+        e.storage().persistent().set(&member, &1u32);
     });
     f.token.set_admitted(&address, &true, &f.registrar);
     address
 }
 
 #[test]
-fn both_deposit_interfaces_credit_only_the_registered_recipient_bucket() {
+fn both_deposit_interfaces_credit_the_single_asset_group() {
     let f = setup();
     let payer = existing_member(&f, 1);
     let left = existing_member(&f, 2);
@@ -126,9 +126,9 @@ fn both_deposit_interfaces_credit_only_the_registered_recipient_bucket() {
             );
         }
         expected[bucket] += units;
-        assert!(f.token.group_record(&1).net == 0);
-        assert!(f.token.group_record(&2).net == expected[0]);
-        assert!(f.token.group_record(&3).net == expected[1]);
+        assert!(f.token.group_record(&1).net == expected[0] + expected[1]);
+        assert!(f.token.pool_accounting().credited == expected[0] + expected[1]);
+        assert!(f.token.try_group_record(&2).is_err() && f.token.try_group_record(&3).is_err());
     }
 }
 

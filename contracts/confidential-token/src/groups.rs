@@ -27,6 +27,7 @@ enum GroupKey {
     MembershipGrant(u32, BytesN<32>),
     MembershipAllowance(Address),
     ExitReservation(Address),
+    AssetGroup,
 }
 
 #[contracttype]
@@ -179,10 +180,18 @@ fn store_record(e: &Env, group_id: u32, value: &GroupRecord) {
     keep(e, &key);
 }
 
+pub fn asset_group(e: &Env) -> Option<u32> {
+    e.storage().instance().get(&GroupKey::AssetGroup)
+}
+
 pub fn create_group(e: &Env, group_id: u32, owner: &Address) {
     if record(e, group_id).is_some() {
         panic_with_error!(e, TokenError::GroupExists);
     }
+    if asset_group(e).is_some() {
+        panic_with_error!(e, TokenError::OneGroupPerAsset);
+    }
+    e.storage().instance().set(&GroupKey::AssetGroup, &group_id);
     store_record(
         e,
         group_id,

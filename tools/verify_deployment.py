@@ -138,7 +138,7 @@ PILOT_EXPORTS = {"pilot_policy", "set_guardians", "raise_pool_cap", "lower_pool_
                  "clawback_nonce", "retire_legacy_pilot_state", "asset_status", "set_asset_status",
                  "batch_verifier", "set_batch_verifier", "confidential_transfer_batch", "rekey", "rekey_verifier",
                  "set_rekey_verifier", "key_epoch", "authorize_clawback", "cancel_clawback",
-                 "clawback_authorization"}
+                 "clawback_authorization", "asset_group"}
 REMOVED_EXPORTS = {"business_deposits", "set_business_cap", "lower_business_cap"}
 HALT_EXPORTS = {"emergency_halt", "lift_halt", "extend_halt", "timelock_halt", "settle_halt", "halt_status", "set_halt_config"}
 HALT_FIELDS = ("window", "min_hold", "budget")

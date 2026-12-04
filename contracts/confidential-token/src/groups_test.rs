@@ -80,7 +80,7 @@ fn registration_needs_the_registrar_the_group_owner_and_a_fresh_grant() {
         err(TokenError::AllowanceExpired)
     );
     s.token.allow_registration(&outsider, &o_id, &1, &(s.now() + 518_400), &next_grant(&s.e), &s.registrar, &s.owner);
-    s.token.allow_registration(&account, &a_id, &2, &expiry, &grant, &s.registrar, &s.owner);
+    s.token.allow_registration(&account, &a_id, &1, &expiry, &grant, &s.registrar, &s.owner);
     let auths = s.e.auths();
     let signers: std::vec::Vec<Address> = auths.iter().map(|(a, _)| a.clone()).collect();
     assert!(signers.contains(&s.registrar) && signers.contains(&s.owner));
@@ -90,25 +90,25 @@ fn registration_needs_the_registrar_the_group_owner_and_a_fresh_grant() {
             AuthorizedFunction::Contract((
                 s.token.address.clone(),
                 Symbol::new(&s.e, "allow_registration"),
-                (&account, a_id, 2u32, expiry, &grant, &s.registrar, &s.owner).into_val(&s.e),
+                (&account, a_id, 1u32, expiry, &grant, &s.registrar, &s.owner).into_val(&s.e),
             ))
         );
     }
     assert_eq!(
-        code(s.token.try_allow_registration(&outsider, &o_id, &2, &expiry, &grant, &s.registrar, &s.owner)),
+        code(s.token.try_allow_registration(&outsider, &o_id, &1, &expiry, &grant, &s.registrar, &s.owner)),
         err(TokenError::GrantUsed)
     );
     s.e.set_auths(&[]);
     assert!(s
         .token
-        .try_allow_registration(&outsider, &o_id, &2, &expiry, &next_grant(&s.e), &s.registrar, &s.owner)
+        .try_allow_registration(&outsider, &o_id, &1, &expiry, &next_grant(&s.e), &s.registrar, &s.owner)
         .is_err());
     s.e.mock_all_auths();
     s.token.register(&account, &a_id, &dummy_register_data(&s.e));
-    assert_eq!(s.token.group_of(&account), Some(2));
+    assert_eq!(s.token.group_of(&account), Some(1));
     assert_eq!(
         code(s.token.try_create_group(&2, &s.owner, &s.registrar)),
-        err(TokenError::GroupExists)
+        err(TokenError::OneGroupPerAsset)
     );
 }
 
@@ -133,53 +133,46 @@ fn an_expired_allowance_cannot_register() {
 }
 
 #[test]
-fn transfers_and_delegations_stay_inside_one_group() {
+fn every_account_shares_the_single_asset_group_and_a_second_group_is_refused() {
     let s = sim(3, true);
     let a1 = s.user_in(1, 1);
     let a2 = s.user_in(1, 1);
-    let shared_auditor_other_group = s.user_in(1, 2);
-    let other_auditor_other_group = s.user_in(2, 3);
-    let other_auditor_same_group = s.user_in(3, 1);
+    let other_auditor = s.user_in(3, 1);
     let e = &s.e;
     let expiry = s.now() + 1_000;
+    assert_eq!(s.token.asset_group(), Some(1));
+    assert_eq!(code(s.token.try_create_group(&2, &s.owner, &s.registrar)), err(TokenError::OneGroupPerAsset));
+    assert_eq!(code(s.token.try_create_group(&1, &s.owner, &s.registrar)), err(TokenError::GroupExists));
+    assert_eq!(code(s.token.try_group_record(&2)), err(TokenError::UnknownGroup));
     assert_eq!(code(s.token.try_confidential_transfer(&a1, &a2, &transfer_data(e))), None);
-    assert_eq!(code(s.token.try_confidential_transfer(&a1, &other_auditor_same_group, &transfer_data(e))), None);
-    for outsider in [&shared_auditor_other_group, &other_auditor_other_group] {
-        assert_eq!(code(s.token.try_confidential_transfer(&a1, outsider, &transfer_data(e))), err(TokenError::CrossGroup));
-        assert_eq!(code(s.token.try_confidential_transfer(outsider, &a1, &transfer_data(e))), err(TokenError::CrossGroup));
-        assert_eq!(code(s.token.try_set_spender(&a1, outsider, &expiry, &set_spender_data(e))), err(TokenError::CrossGroup));
-    }
+    assert_eq!(code(s.token.try_confidential_transfer(&a1, &other_auditor, &transfer_data(e))), None);
+    assert_eq!(code(s.token.try_confidential_transfer(&other_auditor, &a1, &transfer_data(e))), None);
     s.token.set_spender(&a1, &a2, &expiry, &set_spender_data(e));
-    assert_eq!(
-        code(s.token.try_confidential_transfer_from(&a2, &a1, &shared_auditor_other_group, &spender_transfer_data(e))),
-        err(TokenError::CrossGroup)
-    );
-    assert_eq!(code(s.token.try_confidential_transfer_from(&a2, &a1, &a2, &spender_transfer_data(e))), None);
+    assert_eq!(code(s.token.try_confidential_transfer_from(&a2, &a1, &other_auditor, &spender_transfer_data(e))), None);
     let stranger = Address::generate(e);
     s.token.set_admitted(&stranger, &true, &s.registrar);
     assert_eq!(code(s.token.try_confidential_transfer(&a1, &stranger, &transfer_data(e))), err(TokenError::GroupNotAssigned));
 }
 
 #[test]
-fn deposits_credit_the_recipient_group_and_withdrawals_debit_the_source_group() {
+fn deposits_credit_the_asset_group_and_withdrawals_debit_it() {
     let s = sim(3, true);
     let payer = s.user_in(1, 1);
-    let worker = s.user_in(1, 2);
+    let worker = s.user_in(2, 1);
     s.mint.mint(&payer, &10_000);
     s.token.deposit(&payer, &worker, &700);
-    assert_eq!(nets(&s, &[1, 2]), [0, 700]);
-    assert_eq!(s.token.group_record(&2).gross_deposits, 700);
+    assert_eq!(nets(&s, &[1]), [700]);
+    assert_eq!(s.token.group_record(&1).gross_deposits, 700);
     s.token.withdraw(&worker, &payer, &200, &withdraw_data(&s.e));
-    assert_eq!(nets(&s, &[1, 2]), [0, 500]);
-    assert_eq!(s.token.group_record(&2).gross_outflow, 200);
-    assert_eq!(code(s.token.try_withdraw(&payer, &payer, &1, &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
+    assert_eq!(nets(&s, &[1]), [500]);
+    assert_eq!(s.token.group_record(&1).gross_outflow, 200);
     assert_eq!(code(s.token.try_withdraw(&worker, &payer, &501, &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
     assert_eq!(code(s.token.try_withdraw(&worker, &payer, &-1, &withdraw_data(&s.e))), Some(stellar_confidential::ConfidentialTokenError::NegativeAmount as u32));
     assert_eq!(code(s.token.try_withdraw(&worker, &payer, &0, &withdraw_data(&s.e))), None);
     s.sac.transfer(&payer, &s.token.address, &33);
     let a = s.token.pool_accounting();
     assert_eq!((a.reserve, a.credited, a.surplus), (533, 500, 33));
-    assert_invariant(&s, &[1, 2, 3]);
+    assert_invariant(&s, &[1]);
 }
 
 #[test]
@@ -199,51 +192,40 @@ fn a_failed_payout_rolls_back_every_counter() {
 #[test]
 fn paid_clawbacks_debit_the_group_and_count_as_outflow() {
     let s = sim(3, true);
-    let worker = s.bound_user_in(2);
+    let worker = s.bound_user_in(1);
     let destination = Address::generate(&s.e);
     s.mint.mint(&worker, &300);
     s.token.deposit(&worker, &worker, &300);
     s.token.freeze(&worker, &s.timelock);
     s.comply(&worker);
     s.claw(&worker, 120, &destination);
-    assert_eq!(s.token.group_record(&2).net, 180);
-    assert_eq!(s.token.outflow_used(&OutflowScope::Group, &2), 120);
+    assert_eq!(s.token.group_record(&1).net, 180);
+    assert_eq!(s.token.outflow_used(&OutflowScope::Group, &1), 120);
     s.authorize_claw(&worker, 181, &destination);
     assert_eq!(
         code(s.token.try_clawback(&worker, &s.claw_data())),
         err(TokenError::GroupBackingInsufficient)
     );
-    assert_invariant(&s, &[1, 2, 3]);
+    assert_invariant(&s, &[1]);
 }
 
 #[test]
-fn a_forged_proof_in_one_group_cannot_touch_another_groups_backing() {
+fn with_one_group_a_forged_proof_is_bounded_only_by_the_group_backing_and_the_daily_limits() {
     let s = sim(3, true);
     wide_open(&s);
-    let honest: std::vec::Vec<Address> = (0..3).map(|_| s.user_in(2, 2)).collect();
+    let honest: std::vec::Vec<Address> = (0..3).map(|_| s.user_in(2, 1)).collect();
     let attacker = s.user_in(1, 1);
-    let accomplice = s.user_in(1, 1);
     for (i, h) in honest.iter().enumerate() {
         s.mint.mint(h, &(1_000 * (i as i128 + 1)));
         s.token.deposit(h, h, &(1_000 * (i as i128 + 1)));
     }
-    s.mint.mint(&attacker, &100);
-    s.token.deposit(&attacker, &attacker, &100);
-    let victim_net = s.token.group_record(&2).net;
+    let backing = s.token.group_record(&1).net;
     let exit = Address::generate(&s.e);
-    for who in [&attacker, &accomplice] {
-        assert_eq!(
-            code(s.token.try_withdraw(who, &exit, &(victim_net + 100), &withdraw_data(&s.e))),
-            err(TokenError::GroupBackingInsufficient)
-        );
-    }
-    s.token.withdraw(&attacker, &exit, &60, &withdraw_data(&s.e));
-    s.token.withdraw(&accomplice, &exit, &40, &withdraw_data(&s.e));
-    assert_eq!(code(s.token.try_withdraw(&accomplice, &exit, &1, &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
-    assert_eq!(s.token.group_record(&2).net, victim_net);
-    assert!(s.reserve() >= victim_net);
-    assert_eq!(s.sac.balance(&exit), 100);
-    assert_invariant(&s, &[1, 2, 3]);
+    assert_eq!(code(s.token.try_withdraw(&attacker, &exit, &(backing + 1), &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
+    s.token.withdraw(&attacker, &exit, &backing, &withdraw_data(&s.e));
+    assert_eq!(s.sac.balance(&exit), backing);
+    assert_eq!(s.token.group_record(&1).net, 0);
+    assert_invariant(&s, &[1]);
 }
 
 #[test]
@@ -255,28 +237,24 @@ fn group_and_pool_daily_limits_bind_one_account_and_many_accounts() {
     assert_eq!(s.token.outflow_limits().group_daily, Some(350_000_000_000));
     roomy(&s);
     let g = DEFAULT_GROUP_DAILY_OUTFLOW;
-    let members: std::vec::Vec<Address> = (0..2).map(|_| s.user_in(1, 1)).collect();
-    let others: std::vec::Vec<Address> = (0..2).map(|_| s.user_in(2, 2)).collect();
-    let third = s.user_in(3, 3);
-    for m in members.iter().chain(others.iter()) {
+    let members: std::vec::Vec<Address> = (0..4).map(|_| s.user_in(1, 1)).collect();
+    for m in &members {
         s.mint.mint(m, &g);
         s.token.deposit(m, m, &(5 * g / 8));
     }
-    s.mint.mint(&third, &g);
-    s.token.deposit(&third, &third, &(g / 8));
     let exit = Address::generate(&s.e);
-    assert_eq!(s.token.group_record(&1).net, 5 * g / 4);
+    assert_eq!(s.token.group_record(&1).net, 5 * g / 2);
     assert_eq!(code(s.token.try_withdraw(&members[0], &exit, &(g + 1), &withdraw_data(&s.e))), err(TokenError::GroupOutflowExceeded));
     s.token.withdraw(&members[0], &exit, &(g / 2), &withdraw_data(&s.e));
     assert_eq!(code(s.token.try_withdraw(&members[1], &exit, &(g / 2 + 1), &withdraw_data(&s.e))), err(TokenError::GroupOutflowExceeded));
     s.token.withdraw(&members[1], &exit, &(g / 2), &withdraw_data(&s.e));
     assert_eq!(s.token.outflow_used(&OutflowScope::Group, &1), g);
-    assert_eq!(code(s.token.try_withdraw(&members[1], &exit, &1, &withdraw_data(&s.e))), err(TokenError::GroupOutflowExceeded));
-    for o in &others {
-        s.token.withdraw(o, &exit, &(g / 2), &withdraw_data(&s.e));
-    }
+    assert_eq!(code(s.token.try_withdraw(&members[2], &exit, &1, &withdraw_data(&s.e))), err(TokenError::GroupOutflowExceeded));
+    s.token.raise_outflow_limit(&OutflowScope::Group, &MAX_OUTFLOW_LIMIT, &s.timelock);
+    s.token.withdraw(&members[2], &exit, &(g / 2), &withdraw_data(&s.e));
+    s.token.withdraw(&members[3], &exit, &(g / 2), &withdraw_data(&s.e));
     assert_eq!(s.token.outflow_used(&OutflowScope::Pool, &0), DEFAULT_POOL_DAILY_OUTFLOW);
-    assert_eq!(code(s.token.try_withdraw(&third, &exit, &1, &withdraw_data(&s.e))), err(TokenError::PoolOutflowExceeded));
+    assert_eq!(code(s.token.try_withdraw(&members[3], &exit, &1, &withdraw_data(&s.e))), err(TokenError::PoolOutflowExceeded));
 }
 
 #[test]
@@ -409,15 +387,15 @@ fn a_reserve_deficit_stops_settlement_until_the_timelock_writes_it_down() {
     assert_eq!(code(s.token.try_merge(&a)), None);
     assert_eq!(s.token.pool_accounting().surplus, -150);
     assert_eq!(code(s.token.try_write_down_group(&1, &150, &s.guardian(0))), err(TokenError::NotUpgrader));
-    assert_eq!(code(s.token.try_write_down_group(&1, &401, &s.timelock)), err(TokenError::GroupBackingInsufficient));
+    assert_eq!(code(s.token.try_write_down_group(&1, &801, &s.timelock)), err(TokenError::GroupBackingInsufficient));
     assert_eq!(code(s.token.try_write_down_group(&1, &0, &s.timelock)), err(TokenError::AccountingInvariant));
     s.token.write_down_group(&1, &150, &s.timelock);
-    assert_eq!(nets(&s, &[1, 2]), [250, 400]);
+    assert_eq!(nets(&s, &[1]), [650]);
     s.token.withdraw(&a, &exit, &250, &withdraw_data(&s.e));
-    assert_eq!(code(s.token.try_withdraw(&a, &exit, &1, &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
-    s.token.write_down_group(&2, &400, &s.timelock);
-    assert_eq!(nets(&s, &[1, 2]), [0, 0]);
-    assert_invariant(&s, &[1, 2, 3]);
+    s.token.write_down_group(&1, &400, &s.timelock);
+    assert_eq!(nets(&s, &[1]), [0]);
+    assert_eq!(code(s.token.try_withdraw(&b, &exit, &1, &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
+    assert_invariant(&s, &[1]);
 }
 
 #[test]
@@ -455,7 +433,7 @@ fn random_settlements_match_an_independent_reference_model() {
         let group_limit = 1_500i128;
         s.token.lower_outflow_limit(&OutflowScope::Pool, &pool_limit, &s.guardian(0));
         s.token.lower_outflow_limit(&OutflowScope::Group, &group_limit, &s.guardian(1));
-        let layout = [(1u32, 1u32), (1, 1), (1, 2), (2, 3), (3, 3)];
+        let layout = [(1u32, 1u32), (1, 1), (1, 1), (2, 1), (3, 1)];
         let accounts: std::vec::Vec<Address> = layout.iter().map(|(auditor, group)| s.user_in(*auditor, *group)).collect();
         let groups_of: std::vec::Vec<usize> = layout.iter().map(|(_, g)| *g as usize - 1).collect();
         let payer = Address::generate(&s.e);
@@ -464,7 +442,7 @@ fn random_settlements_match_an_independent_reference_model() {
         s.mint.mint(&payer, &1_000_000);
         s.mint.set_authorized(&blocked, &false);
         let exit = Address::generate(&s.e);
-        let mut model = std::vec![ModelGroup { net: 0, flows: std::vec::Vec::new() }; 3];
+        let mut model = std::vec![ModelGroup { net: 0, flows: std::vec::Vec::new() }; 1];
         let mut pool_flows: std::vec::Vec<(u32, i128)> = std::vec::Vec::new();
         let mut reserve = 0i128;
         let mut last: Option<(usize, i128)> = None;
@@ -540,9 +518,9 @@ fn random_settlements_match_an_independent_reference_model() {
                 ("reserve", a.reserve == reserve),
                 ("credited", a.credited == credited),
                 ("surplus", a.surplus == reserve - credited && a.surplus >= 0),
-                ("group nets", (1..=3).all(|id| s.token.group_record(&id).net == model[id as usize - 1].net)),
+                ("group nets", (1..=1).all(|id| s.token.group_record(&id).net == model[id as usize - 1].net)),
                 ("pool window", s.token.outflow_used(&OutflowScope::Pool, &0) == window(&pool_flows, bucket)),
-                ("group windows", (1..=3).all(|id| s.token.outflow_used(&OutflowScope::Group, &id) == window(&model[id as usize - 1].flows, bucket))),
+                ("group windows", (1..=1).all(|id| s.token.outflow_used(&OutflowScope::Group, &id) == window(&model[id as usize - 1].flows, bucket))),
             ];
             if let Some((name, _)) = checks.iter().find(|(_, ok)| !ok) {
                 failures.push(std::format!("seed {seed} step {step} invariant {name}"));
@@ -577,8 +555,8 @@ fn migration_assigns_members_reconciles_and_opens_exactly_once() {
     s.token.deposit(&member, &member, &300);
     s.mint.mint(&legacy, &500);
     s.sac.transfer(&legacy, &s.token.address, &200);
-    assert_eq!(code(s.token.try_migrate_member(&legacy, &2, &s.timelock)), err(TokenError::MigrationClosed));
-    assert_eq!(code(s.token.try_set_opening_net(&2, &200, &s.timelock)), err(TokenError::MigrationClosed));
+    assert_eq!(code(s.token.try_migrate_member(&legacy, &1, &s.timelock)), err(TokenError::MigrationClosed));
+    assert_eq!(code(s.token.try_set_opening_net(&1, &500, &s.timelock)), err(TokenError::MigrationClosed));
     assert_eq!(code(s.token.try_open_groups(&s.timelock)), err(TokenError::MigrationClosed));
     s.e.as_contract(&s.token.address, || {
         let key: soroban_sdk::Vec<soroban_sdk::Val> = soroban_sdk::vec![&s.e, Symbol::new(&s.e, "GroupsReady").into_val(&s.e)];
@@ -590,26 +568,27 @@ fn migration_assigns_members_reconciles_and_opens_exactly_once() {
     assert_eq!(code(s.token.try_withdraw(&member, &exit, &1, &withdraw_data(&s.e))), err(TokenError::MigrationPending));
     assert_eq!(code(s.token.try_deposit(&member, &member, &1)), err(TokenError::MigrationPending));
     assert_eq!(code(s.token.try_reserve_exit(&member, &1, &(s.now() + 10))), err(TokenError::MigrationPending));
-    assert_eq!(code(s.token.try_migrate_member(&legacy, &2, &s.guardian(0))), err(TokenError::NotUpgrader));
+    assert_eq!(code(s.token.try_migrate_member(&legacy, &1, &s.guardian(0))), err(TokenError::NotUpgrader));
     assert_eq!(code(s.token.try_migrate_member(&legacy, &99, &s.timelock)), err(TokenError::UnknownGroup));
-    assert_eq!(code(s.token.try_migrate_member(&member, &2, &s.timelock)), err(TokenError::GroupAlreadyAssigned));
+    assert_eq!(code(s.token.try_migrate_member(&member, &1, &s.timelock)), err(TokenError::GroupAlreadyAssigned));
     let stranger = Address::generate(&s.e);
-    assert!(s.token.try_migrate_member(&stranger, &2, &s.timelock).is_err());
-    s.token.migrate_member(&legacy, &2, &s.timelock);
-    assert_eq!(s.token.group_of(&legacy), Some(2));
-    assert_eq!(code(s.token.try_set_opening_net(&2, &-1, &s.timelock)), err(TokenError::AccountingInvariant));
-    s.token.set_opening_net(&2, &0, &s.timelock);
-    assert_eq!(s.token.group_record(&2).net, 0);
-    s.token.set_opening_net(&2, &201, &s.timelock);
+    assert!(s.token.try_migrate_member(&stranger, &1, &s.timelock).is_err());
+    s.token.migrate_member(&legacy, &1, &s.timelock);
+    assert_eq!(s.token.group_of(&legacy), Some(1));
+    assert_eq!(code(s.token.try_set_opening_net(&1, &-1, &s.timelock)), err(TokenError::AccountingInvariant));
+    s.token.set_opening_net(&1, &0, &s.timelock);
+    assert_eq!(s.token.group_record(&1).net, 0);
+    s.token.set_opening_net(&1, &501, &s.timelock);
     assert_eq!(s.token.pool_accounting().credited, 501);
     assert_eq!(code(s.token.try_open_groups(&s.timelock)), err(TokenError::ReconciliationFailed));
-    s.token.set_opening_net(&2, &200, &s.timelock);
+    s.token.set_opening_net(&1, &500, &s.timelock);
     assert_eq!(s.token.pool_accounting().credited, 500);
     assert_eq!(code(s.token.try_open_groups(&s.guardian(0))), err(TokenError::NotUpgrader));
     s.token.open_groups(&s.timelock);
     assert!(s.token.pool_accounting().ready);
     assert_eq!(code(s.token.try_open_groups(&s.timelock)), err(TokenError::MigrationClosed));
     s.token.withdraw(&legacy, &exit, &200, &withdraw_data(&s.e));
+    s.token.withdraw(&member, &exit, &300, &withdraw_data(&s.e));
     assert_eq!(code(s.token.try_withdraw(&legacy, &exit, &1, &withdraw_data(&s.e))), err(TokenError::GroupBackingInsufficient));
-    assert_invariant(&s, &[1, 2, 3]);
+    assert_invariant(&s, &[1]);
 }

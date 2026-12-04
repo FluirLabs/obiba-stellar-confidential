@@ -81,6 +81,7 @@ pub enum TokenError {
     ClawbackProofMismatch = 3478,
     ClawbackAuthorizationExists = 3479,
     InvalidClawbackAuthorization = 3480,
+    OneGroupPerAsset = 3481,
 }
 
 #[contractclient(name = "AuditorRegistryClient")]
@@ -221,6 +222,10 @@ impl ObibaConfidentialToken {
         require_registrar(e, &registrar);
         groups::remove_membership_allowance(e, &account);
         RegistrationAllowanceRevoked { account }.publish(e);
+    }
+
+    pub fn asset_group(e: &Env) -> Option<u32> {
+        groups::asset_group(e)
     }
 
     pub fn group_of(e: &Env, account: Address) -> Option<u32> {

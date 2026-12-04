@@ -122,9 +122,7 @@ pub(crate) fn sim(guardian_count: u32, accept_all: bool) -> Sim {
     auditors.set_ledger(&token, &timelock);
     let compliance_registrar = Address::generate(&e);
     auditors.set_compliance_registrar(&compliance_registrar, &timelock);
-    for id in 1..=3u32 {
-        client.create_group(&id, &owner, &registrar);
-    }
+    client.create_group(&1, &owner, &registrar);
     Sim {
         token: client,
         sac: TokenClient::new(&e, &underlying),
@@ -142,7 +140,7 @@ pub(crate) fn sim(guardian_count: u32, accept_all: bool) -> Sim {
 
 impl Sim {
     pub fn user(&self, auditor_id: u32) -> Address {
-        self.user_in(auditor_id, auditor_id)
+        self.user_in(auditor_id, 1)
     }
 
     pub fn user_in(&self, auditor_id: u32, group_id: u32) -> Address {
